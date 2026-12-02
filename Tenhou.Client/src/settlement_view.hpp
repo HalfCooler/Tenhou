@@ -1,8 +1,8 @@
 #pragma once
+#include "d2d_canvas.hpp"
 #include "settlement_sequencer.hpp"
 #include "table_scene.hpp"
 #include "original_display.hpp"
-#include "paint_buffer.hpp"
 #include "settlement_scene.hpp"
 #include <windows.h>
 #include <functional>
@@ -78,6 +78,8 @@ namespace tenhou {
         void Peek(bool down);
 
         void Paint(HDC dc);
+        void PaintD2D(ID2D1RenderTarget &rt, int width, int height);
+        void EnsureBackdrop(int width, int height);
         void InvalidateBackdrop(bool release = false);
 
         void PresentationTick();
@@ -97,10 +99,11 @@ namespace tenhou {
         HWND window_ = nullptr, choices_ = nullptr, details_ = nullptr, ok_ = nullptr;
         HWND previous_patterns_ = nullptr, next_patterns_ = nullptr;
         HFONT font_ = nullptr;
-        PaintBuffer paint_buffer_;
+        d2d::WindowSurface d2d_surface_;
         HDC backdrop_dc_ = nullptr;
         HBITMAP backdrop_bitmap_ = nullptr;
         HGDIOBJ backdrop_old_ = nullptr;
+        std::uint8_t *backdrop_pixels_ = nullptr;
         int backdrop_w_ = 0, backdrop_h_ = 0;
         bool backdrop_valid_ = false;
         SettlementSequencer sequencer_;

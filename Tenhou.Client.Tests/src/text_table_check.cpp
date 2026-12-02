@@ -29,7 +29,7 @@ namespace tenhou {
             void Clear() { GdiFlush(); std::fill_n(pixels, static_cast<std::size_t>(width) * height, 0x19332d); }
             std::vector<std::uint32_t> Pixels() const {
                 GdiFlush();
-                std::vector<std::uint32_t> result(pixels, pixels + static_cast<std::size_t>(width) * height);
+                std::vector result(pixels, pixels + static_cast<std::size_t>(width) * height);
                 for (auto &p : result) p &= 0xffffff;
                 return result;
             }
@@ -225,31 +225,31 @@ namespace tenhou {
 
                 // Origin FUN_0049c900 (0049c900..0049ca75): parlor/shugi types (type & 0x600, !(type & 0x800))
                 // draw 3 top-right info rows (parlor level, fast-east/south, bonus) and place All Last on row 4.
-                Require(OriginalInfoKeys(1024) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(1024) == std::vector{
                     TextKey::info_wakaba, TextKey::info_fast_east, TextKey::info_no_bonus},
                     "Parlor type 1024 (若東祝0) info keys mismatch");
-                Require(OriginalInfoKeys(512) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(512) == std::vector{
                     TextKey::info_wakaba, TextKey::info_fast_east, TextKey::info_bonus_2000},
                     "Parlor type 512 (若東祝2) info keys mismatch");
-                Require(OriginalInfoKeys(1552) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(1552) == std::vector{
                     TextKey::info_wakaba, TextKey::info_fast_east, TextKey::info_bonus_5000},
                     "Parlor type 1552 (三若東祝5) info keys mismatch");
-                Require(OriginalInfoKeys(1560) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(1560) == std::vector{
                     TextKey::info_wakaba, TextKey::info_east_south, TextKey::info_bonus_5000},
                     "Parlor hanchan type 1560 info keys mismatch");
-                Require(OriginalInfoKeys(0x480) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(0x480) == std::vector{
                     TextKey::info_silver, TextKey::info_fast_east, TextKey::info_no_bonus},
                     "Parlor Silver tier info keys mismatch");
-                Require(OriginalInfoKeys(0x420) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(0x420) == std::vector{
                     TextKey::info_amber, TextKey::info_fast_east, TextKey::info_no_bonus},
                     "Parlor Amber tier info keys mismatch");
-                Require(OriginalInfoKeys(0x4a0) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(0x4a0) == std::vector{
                     TextKey::info_peacock, TextKey::info_fast_east, TextKey::info_no_bonus},
                     "Parlor Peacock tier info keys mismatch");
-                Require(OriginalInfoKeys(0x09) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(0x09) == std::vector{
                     TextKey::info_general, TextKey::info_east_south, TextKey::info_open_tanyao, TextKey::info_red},
                     "Standard type 9 info keys mismatch");
-                Require(OriginalInfoKeys(0x800 | 0x600) == std::vector<TextKey>{
+                Require(OriginalInfoKeys(0x800 | 0x600) == std::vector{
                     TextKey::info_toutenkou, TextKey::info_east, TextKey::info_open_tanyao, TextKey::info_red},
                     "Toutenkou (0x800) must take precedence over parlor 0x600 bits");
 
@@ -555,7 +555,7 @@ namespace tenhou {
             std::cout << "P3 production text: three rules, cached/full/expose, SD text layout, buttons, intro, replay, PNG isolation\n";
         }
     };
-    void CheckCertificationPaint(const HWND popup, const std::filesystem::path &resources) {
+    void CheckCertificationPaint(HWND popup, const std::filesystem::path &resources) {
         RECT r{};
         GetClientRect(popup, &r);
         Surface image(r.right, r.bottom);
@@ -569,5 +569,5 @@ namespace tenhou {
         image.Save(resources.parent_path() / "certification.png");
     }
 
-    void RunTextTableChecks(const HWND parent, const std::filesystem::path &resources) { TextTableCheck::Run(parent, resources); }
+    void RunTextTableChecks(HWND parent, const std::filesystem::path &resources) { TextTableCheck::Run(parent, resources); }
 }

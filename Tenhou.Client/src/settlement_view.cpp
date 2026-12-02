@@ -1,7 +1,5 @@
 #include "settlement_view.hpp"
 #include "window_layout.hpp"
-#include <objidl.h>
-#include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -53,6 +51,7 @@ namespace tenhou {
     }
 
     SettlementView::~SettlementView() {
+        d2d_surface_.Reset();
         InvalidateBackdrop(true);
         if (IsWindow(window_)) DestroyWindow(window_);
         if (font_) DeleteObject(font_);
@@ -67,7 +66,38 @@ namespace tenhou {
         backdrop_dc_ = nullptr;
         backdrop_bitmap_ = nullptr;
         backdrop_old_ = nullptr;
+        backdrop_pixels_ = nullptr;
         backdrop_w_ = backdrop_h_ = 0;
+    }
+
+    void SettlementView::EnsureBackdrop(const int width, const int height) {
+        if (!background_painter_ || width <= 0 || height <= 0) return;
+        if (backdrop_valid_ && backdrop_w_ == width && backdrop_h_ == height && backdrop_dc_ && backdrop_pixels_) return;
+        if (backdrop_w_ != width || backdrop_h_ != height || !backdrop_dc_ || !backdrop_pixels_) {
+            InvalidateBackdrop(true);
+            BITMAPINFO info{};
+            info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+            backdrop_dc_ = CreateCompatibleDC(nullptr);
+            void *pixels = nullptr;
+            backdrop_bitmap_ = backdrop_dc_
+                                   ? CreateDIBSection(backdrop_dc_, &info, DIB_RGB_COLORS, &pixels, nullptr, 0)
+                                   : nullptr;
+            if (backdrop_dc_ && backdrop_bitmap_) backdrop_old_ = SelectObject(backdrop_dc_, backdrop_bitmap_);
+            if (!backdrop_old_ || backdrop_old_ == HGDI_ERROR || !pixels) {
+                InvalidateBackdrop(true);
+                return;
+            }
+            backdrop_pixels_ = static_cast<std::uint8_t *>(pixels);
+            backdrop_w_ = width;
+            backdrop_h_ = height;
+        }
+        const RECT bounds{0, 0, width, height};
+        const auto brush = CreateSolidBrush(RGB(15, 24, 32));
+        FillRect(backdrop_dc_, &bounds, brush);
+        DeleteObject(brush);
+        background_painter_(backdrop_dc_, bounds);
+        GdiFlush();
+        backdrop_valid_ = true;
     }
 
     void SettlementView::ApplyEffects(const SettlementEffects &effects) {
@@ -330,51 +360,17 @@ namespace tenhou {
         }
     }
 
-    void SettlementView::Paint(HDC dc) {
-        RECT bounds{};
-        GetClientRect(window_, &bounds);
-        const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-        // Render a fresh table when the backdrop is invalidated. Never sample an already dimmed frame.
+    void SettlementView::PaintD2D(ID2D1RenderTarget &rt, const int width, const int height) {
+        rt.Clear(d2d::Rgba(15, 24, 32));
         try {
             if (background_painter_ && width > 0 && height > 0) {
-                if (!backdrop_valid_ || backdrop_w_ != width || backdrop_h_ != height || !backdrop_dc_) {
-                    if (backdrop_w_ != width || backdrop_h_ != height || !backdrop_dc_) {
-                        InvalidateBackdrop(true);
-                        BITMAPINFO info{};
-                        info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
-                        backdrop_dc_ = CreateCompatibleDC(dc);
-                        void *pixels = nullptr;
-                        backdrop_bitmap_ = backdrop_dc_
-                                               ? CreateDIBSection(backdrop_dc_, &info, DIB_RGB_COLORS, &pixels, nullptr, 0)
-                                               : nullptr;
-                        if (backdrop_dc_ && backdrop_bitmap_) backdrop_old_ = SelectObject(backdrop_dc_, backdrop_bitmap_);
-                        if (!backdrop_old_ || backdrop_old_ == HGDI_ERROR) {
-                            InvalidateBackdrop(true);
-                        } else {
-                            backdrop_w_ = width;
-                            backdrop_h_ = height;
-                        }
-                    }
-                    if (backdrop_dc_) {
-                        const auto brush = CreateSolidBrush(RGB(15, 24, 32));
-                        FillRect(backdrop_dc_, &bounds, brush);
-                        DeleteObject(brush);
-                        background_painter_(backdrop_dc_, bounds);
-                        backdrop_valid_ = true;
+                EnsureBackdrop(width, height);
+                if (backdrop_valid_ && backdrop_pixels_) {
+                    if (const auto bg = d2d::UploadOpaqueBgrx(rt, backdrop_pixels_, backdrop_w_, backdrop_h_)) {
+                        rt.DrawBitmap(bg.Get(), d2d::RectF(0.0f, 0.0f, static_cast<float>(width),
+                                                           static_cast<float>(height)));
                     }
                 }
-                if (backdrop_dc_ && backdrop_valid_) {
-                    BitBlt(dc, bounds.left, bounds.top, width, height, backdrop_dc_, 0, 0, SRCCOPY);
-                } else {
-                    const auto brush = CreateSolidBrush(RGB(15, 24, 32));
-                    FillRect(dc, &bounds, brush);
-                    DeleteObject(brush);
-                    background_painter_(dc, bounds);
-                }
-            } else {
-                const auto brush = CreateSolidBrush(RGB(15, 24, 32));
-                FillRect(dc, &bounds, brush);
-                DeleteObject(brush);
             }
             if (peeking_) return;
             if (!artwork_.width()) artwork_.Load(directory_, canvas_);
@@ -386,50 +382,46 @@ namespace tenhou {
             const auto scene = BuildSettlementScene(state, params.selected, sequencer_.names(), params.shown_yaku,
                                                     params.shown_tiles, params.show_ura, params.show_totals, layout);
             const auto target = Target();
-            const float scale = static_cast<float>(target.right - target.left) / scene.width;
-            Gdiplus::Graphics graphics(dc);
-            graphics.TranslateTransform(static_cast<float>(target.left), static_cast<float>(target.top));
-            graphics.ScaleTransform(scale, scale);
+            const float scale = static_cast<float>(target.right - target.left) / static_cast<float>(scene.width);
+            const auto scene_transform = D2D1::Matrix3x2F::Scale(scale, scale) *
+                                         D2D1::Matrix3x2F::Translation(static_cast<float>(target.left),
+                                                                       static_cast<float>(target.top));
+            rt.SetTransform(scene_transform);
             const auto &p = scene.panel;
-            Gdiplus::SolidBrush shade(Gdiplus::Color(0xdd000000));
-            graphics.FillRectangle(&shade, p.left, p.top, p.right - p.left, p.bottom - p.top);
-            const unsigned colors[]{0xffcccccc, 0xffaaaaaa, 0xff888888, 0xff666666};
-            for (int side = 0; side < 4; ++side) {
-                Gdiplus::Pen edge(Gdiplus::Color(colors[side]), 1);
-                if (side == 0) graphics.DrawLine(&edge, p.left, p.top, p.right - 1, p.top);
-                if (side == 1) graphics.DrawLine(&edge, p.left, p.top, p.left, p.bottom - 1);
-                if (side == 2) graphics.DrawLine(&edge, p.right - 1, p.top, p.right - 1, p.bottom - 1);
-                if (side == 3) graphics.DrawLine(&edge, p.left, p.bottom - 1, p.right - 1, p.bottom - 1);
-            }
+            d2d::FillRect(rt, d2d::RectFromWin32(p), d2d::Argb(0xdd000000u));
+            const std::uint32_t colors[]{0xffccccccu, 0xffaaaaaau, 0xff888888u, 0xff666666u};
+            const float pl = static_cast<float>(p.left) + 0.5f;
+            const float pt = static_cast<float>(p.top) + 0.5f;
+            const float pr = static_cast<float>(p.right) - 0.5f;
+            const float pb = static_cast<float>(p.bottom) - 0.5f;
+            d2d::DrawLine(rt, {pl, pt}, {pr, pt}, d2d::Argb(colors[0]));
+            d2d::DrawLine(rt, {pl, pt}, {pl, pb}, d2d::Argb(colors[1]));
+            d2d::DrawLine(rt, {pr, pt}, {pr, pb}, d2d::Argb(colors[2]));
+            d2d::DrawLine(rt, {pl, pb}, {pr, pb}, d2d::Argb(colors[3]));
+
             for (const auto &panel: scene.score_panels) {
-                Gdiplus::LinearGradientBrush strip(Gdiplus::Point(panel.left, panel.top),
-                                                   Gdiplus::Point(panel.left, panel.bottom),
-                                                   Gdiplus::Color(0xff222222),
-                                                   Gdiplus::Color(win ? 0x88111111 : 0xff111111));
-                graphics.FillRectangle(&strip, panel.left, panel.top, panel.right - panel.left,
-                                       panel.bottom - panel.top);
+                d2d::FillVerticalGradient(rt, d2d::RectFromWin32(panel),
+                                          d2d::Argb(0xff222222u),
+                                          d2d::Argb(win ? 0x88111111u : 0xff111111u));
             }
             for (const auto index: SettlementPaintOrder(scene)) {
                 const auto &item = scene.tiles[index];
                 auto command = item.tile;
                 if (command.tile < 0 && command.family == 'k') command.family = 'n';
                 const auto &im = artwork_.Get(command, sequencer_.red()).image;
-                Gdiplus::Bitmap bitmap(im.width, im.height, im.width * 4, PixelFormat32bppARGB,
-                                       const_cast<BYTE *>(im.bgra.data()));
-                const auto saved = graphics.Save();
-                Gdiplus::Status status;
                 if (item.sideways && !item.native_orientation) {
-                    graphics.TranslateTransform(static_cast<float>(item.rect.left),
-                                                static_cast<float>(item.rect.bottom));
-                    graphics.RotateTransform(-90);
-                    status = graphics.DrawImage(&bitmap, 0, 0, item.rect.bottom - item.rect.top,
-                                                item.rect.right - item.rect.left);
+                    rt.SetTransform(
+                        D2D1::Matrix3x2F::Rotation(-90.0f) *
+                        D2D1::Matrix3x2F::Translation(static_cast<float>(item.rect.left),
+                                                      static_cast<float>(item.rect.bottom)) *
+                        scene_transform);
+                    d2d::DrawImage(rt, im, d2d::RectF(0.0f, 0.0f,
+                                                      static_cast<float>(item.rect.bottom - item.rect.top),
+                                                      static_cast<float>(item.rect.right - item.rect.left)));
+                    rt.SetTransform(scene_transform);
                 } else {
-                    status = graphics.DrawImage(&bitmap, item.rect.left, item.rect.top,
-                                                item.rect.right - item.rect.left, item.rect.bottom - item.rect.top);
+                    d2d::DrawImage(rt, im, d2d::RectFromWin32(item.rect));
                 }
-                graphics.Restore(saved);
-                if (status != Gdiplus::Ok) throw std::runtime_error("Cannot paint settlement tile");
             }
             for (const auto &item: scene.images) {
                 const auto &im = display_artwork_.Get(item.id);
@@ -439,65 +431,39 @@ namespace tenhou {
                     (logical.width > 0 ? logical.width * ui_ratio : im.width) * item.scale)));
                 const int draw_h = std::max(1, static_cast<int>(std::lround(
                     (logical.height > 0 ? logical.height * ui_ratio : im.height) * item.scale)));
-                Gdiplus::Bitmap bitmap(im.width, im.height, im.width * 4, PixelFormat32bppARGB,
-                                       const_cast<BYTE *>(im.bgra.data()));
-                const auto prev_mode = graphics.GetInterpolationMode();
-                if (im.width != draw_w || im.height != draw_h)
-                    graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-                const auto status = graphics.DrawImage(&bitmap, Gdiplus::Rect(item.x, item.y, draw_w, draw_h),
-                                                       0, 0, im.width, im.height, Gdiplus::UnitPixel);
-                graphics.SetInterpolationMode(prev_mode);
-                if (status != Gdiplus::Ok) throw std::runtime_error("Cannot paint settlement image");
+                d2d::DrawImage(rt, im, d2d::RectF(static_cast<float>(item.x), static_cast<float>(item.y),
+                                                  static_cast<float>(draw_w), static_cast<float>(draw_h)));
             }
             for (const auto &item: scene.text) {
                 if (!item.visible || !item.spans.empty() || item.entrance <= 0) continue;
-                Gdiplus::FontFamily family(item.role == "unknown_yaku" || item.role.rfind("variant_", 0) == 0
-                                               ? L"KaiTi"
-                                               : item.original_font
-                                                     ? L"System"
-                                                     : L"Arial");
-                Gdiplus::Font font(family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif(), item.size,
-                                   Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-                const auto alpha = static_cast<unsigned>((item.color >> 24) * item.entrance);
-                Gdiplus::SolidBrush ink(Gdiplus::Color((alpha << 24) | (item.color & 0xffffff)));
+                const wchar_t *face = item.role == "unknown_yaku" || item.role.rfind("variant_", 0) == 0
+                                          ? L"KaiTi"
+                                          : item.original_font ? L"System" : L"Arial";
+                const auto alpha = static_cast<std::uint32_t>((item.color >> 24) * item.entrance);
+                const auto color = d2d::Argb((alpha << 24) | (item.color & 0xffffffu));
                 const auto value = Wide(item.text);
-                Gdiplus::StringFormat format;
-                format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-                format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-                format.SetAlignment(item.align == 1
-                                        ? Gdiplus::StringAlignmentCenter
-                                        : item.align == 2
-                                              ? Gdiplus::StringAlignmentFar
-                                              : Gdiplus::StringAlignmentNear);
-                Gdiplus::RectF rect(static_cast<float>(item.rect.left), static_cast<float>(item.rect.top),
-                                    static_cast<float>(item.rect.right - item.rect.left),
-                                    static_cast<float>(item.rect.bottom - item.rect.top));
-                Gdiplus::Status status;
-                const auto saved = graphics.Save();
-                if (item.entrance < 1) {
+                const auto rect = d2d::RectFromWin32(item.rect);
+                if (item.entrance < 1.0) {
                     const auto zoom = static_cast<float>(2.5 - 1.5 * item.entrance);
-                    const auto center_x = rect.X + rect.Width / 2, center_y = rect.Y + rect.Height / 2;
-                    graphics.TranslateTransform(center_x, center_y);
-                    graphics.ScaleTransform(zoom, zoom);
-                    graphics.TranslateTransform(-center_x, -center_y);
+                    const float cx = (rect.left + rect.right) * 0.5f;
+                    const float cy = (rect.top + rect.bottom) * 0.5f;
+                    rt.SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom, D2D1::Point2F(cx, cy)) * scene_transform);
                 }
                 if (item.original_font) {
-                    format.SetTrimming(Gdiplus::StringTrimmingNone);
-                    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsNoClip);
-                    const float x = item.align == 1
-                                        ? rect.X + rect.Width / 2
-                                        : item.align == 2
-                                              ? rect.X + rect.Width
-                                              : rect.X;
-                    status = graphics.DrawString(value.c_str(), -1, &font, Gdiplus::PointF(x, rect.Y), &format, &ink);
+                    constexpr float pad = 400.0f;
+                    D2D1_RECT_F wide = rect;
+                    if (item.align == 1) { wide.left -= pad; wide.right += pad; }
+                    else if (item.align == 2) { wide.left -= pad; }
+                    else { wide.right += pad; }
+                    wide.bottom += 32.0f;
+                    d2d::DrawTextString(rt, value, wide, item.size, face, color, item.align, 0, false, false, false);
                 } else {
-                    status = graphics.DrawString(value.c_str(), -1, &font, rect, &format, &ink);
+                    d2d::DrawTextString(rt, value, rect, item.size, face, color, item.align, 0, false, true, true);
                 }
-                graphics.Restore(saved);
-                if (status != Gdiplus::Ok) throw std::runtime_error("Cannot paint settlement text");
+                if (item.entrance < 1.0) rt.SetTransform(scene_transform);
             }
-            graphics.ResetTransform();
-            graphics.SetPageUnit(Gdiplus::UnitPixel);
+
+            rt.SetTransform(D2D1::Matrix3x2F::Identity());
             const bool sd = scene.width == 1024;
             const int ui_w = sd ? 1024 : 1440;
             const int ui_h = ui_w * 3 / 4;
@@ -518,18 +484,17 @@ namespace tenhou {
                     scaled_item.rect.bottom = static_cast<LONG>(std::lround(item.rect.bottom * to_ui));
                 }
                 auto &renderer = display_artwork_.Text();
-                for (const auto &run: LayoutSettlementText(renderer, scaled_item, sd)) renderer.Draw(graphics, context, run);
+                for (const auto &run: LayoutSettlementText(renderer, scaled_item, sd))
+                    d2d::DrawTextRun(rt, renderer, context, run);
             }
             if (sequencer_.confirm_deadline() && sequencer_.confirm_seconds() > 0) {
                 RECT button{};
                 GetWindowRect(ok_, &button);
                 MapWindowPoints(nullptr, window_, reinterpret_cast<POINT *>(&button), 2);
-                Gdiplus::Font font(L"Arial", 9, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush ink(Gdiplus::Color(255, 255, 255, 255));
                 const auto value = std::to_wstring(sequencer_.confirm_seconds());
-                graphics.DrawString(value.c_str(), -1, &font,
-                                    Gdiplus::PointF(static_cast<float>(button.right + 3),
-                                                    static_cast<float>(button.top)), &ink);
+                d2d::DrawTextString(rt, value,
+                              d2d::RectF(static_cast<float>(button.right + 3), static_cast<float>(button.top), 32.0f, 16.0f),
+                              9.0f, L"Arial", d2d::Rgba(255, 255, 255), 0, 0, false, false, false);
             }
             if (!resource_error_.empty()) {
                 resource_error_.clear();
@@ -544,13 +509,19 @@ namespace tenhou {
                 Arrange();
                 PostMessageW(GetParent(window_), WM_APP + 16, 0, 0);
             }
-            const auto old = SelectObject(dc, font_);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(255, 210, 160));
-            RECT hint{8, 35, bounds.right - 8, 90};
-            DrawTextW(dc, L"牌桌资源不可用，请修复资源后按 F5 重试。", -1, &hint, DT_LEFT | DT_WORDBREAK);
-            SelectObject(dc, old);
+            rt.SetTransform(D2D1::Matrix3x2F::Identity());
+            d2d::DrawTextString(rt, L"牌桌资源不可用，请修复资源后按 F5 重试。",
+                          d2d::RectF(8.0f, 35.0f, static_cast<float>(std::max(1, width - 16)), 55.0f),
+                          16.0f, L"MS UI Gothic", d2d::Rgba(255, 210, 160), 0, 0, true, false, true);
         }
+    }
+
+    void SettlementView::Paint(HDC dc) {
+        RECT bounds{};
+        GetClientRect(window_, &bounds);
+        d2d_surface_.PaintDc(dc, bounds, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            PaintD2D(rt, w, h);
+        });
     }
 
     void SettlementView::SetPeekEnabled(const bool enabled) {
@@ -623,7 +594,14 @@ namespace tenhou {
             }
             if (message == WM_PAINT) {
                 try {
-                    self->paint_buffer_.Paint(window, [&](const HDC dc) { self->Paint(dc); });
+                    if (!self->d2d_surface_.PaintWindow(window, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+                            self->PaintD2D(rt, w, h);
+                        })) {
+                        PAINTSTRUCT ps{};
+                        const HDC dc = BeginPaint(window, &ps);
+                        self->Paint(dc);
+                        EndPaint(window, &ps);
+                    }
                 } catch (const std::exception &) {
                 }
                 return 0;

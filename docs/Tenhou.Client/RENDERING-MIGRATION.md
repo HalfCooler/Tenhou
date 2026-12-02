@@ -104,3 +104,23 @@
 | `D2D-HW` | `2560×1440` | `2640×1980` | `flight` | 1.716 | 2.839 | 3.106 | 1.818 | 4 / 387 | 36 |
 
 - 在 `2640×1980` 最高原生材质与配套原生阴影（`sdw0`）下，硬件 GPU 在 `2560×1440` 视口仍保持全场景 **P95 ≤ 2.84 ms**，完整保留原版 3D 透视质感、增量阴影上传与两级静态底图缓存。
+
+## 2026-12-02 剩余视图与覆盖层全面接入 Direct2D 1.1 + DirectWrite
+
+按用户授权（不拘泥于 GDI+ 与 D2D 之间的细微视觉差异，保持原版演出时序与交互语义不变），将牌桌以外所有可接入 Direct2D 的覆盖层与壳层视图一并纳入 Direct2D 管线：
+
+- **共享 D2D / DirectWrite 画布基础模块**：新增 [d2d_canvas.hpp](../../Tenhou.Client/src/d2d_canvas.hpp) / [d2d_canvas.cpp](../../Tenhou.Client/src/d2d_canvas.cpp)（纳入 `tenhou_table` 并链接 `dwrite`），提供进程级共享 `ID2D1Factory1` / `IDWriteFactory` / `IDWriteTextFormat` 缓存、`WindowSurface`（`WM_PAINT` 走硬件 `ID2D1HwndRenderTarget` 并强制 `96 DPI` 物理像素对齐、`WM_PRINT` / `WM_PRINTCLIENT` / `Capture(HDC)` / `WM_DRAWITEM` 复用同一套绘制函数走 `ID2D1DCRenderTarget`，遇 `D2DERR_RECREATE_TARGET` 自动重建），以及 BGRA 预乘上传、`TextRenderer` 预乘光栅绘制（`DrawTextRun`）与 DirectWrite 排版绘制（`DrawTextString`）。
+- **3 个牌桌覆盖层迁移**：
+  - [settlement_view.cpp](../../Tenhou.Client/src/settlement_view.cpp)：结算暗板、四边高光线、得分条渐变、全部和牌/副露/宝牌（含 `-90°` 侧置旋转）、显示精灵、进场缩放/透明度文字、`LayoutSettlementText` 特效文字、OK 倒计时与缓存底图绘制全部迁入 Direct2D + DirectWrite，移除 `<gdiplus.h>`。
+  - [match_intro_view.cpp](../../Tenhou.Client/src/match_intro_view.cpp)：开局/断线重连再开背景、中央面板精灵、自动按钮底框、540×400 暗板、4 席渐变卡片、倒计时、`FinalScene::VisitText` 特效文字及自绘 `OK` 按钮全部迁入 Direct2D + DirectWrite，移除 `<gdiplus.h>`。
+  - [action_selection_view.cpp](../../Tenhou.Client/src/action_selection_view.cpp)：多候选吃/碰/杠弹窗背景、标题及候选牌面/金色高亮框/标签全部迁入 Direct2D + DirectWrite，移除 `<gdiplus.h>`。
+- **3 个壳层视图迁移**：
+  - [welcome_view.cpp](../../Tenhou.Client/src/welcome_view.cpp)：视口背景缩放与登录面板 `591` 横幅迁入 Direct2D，移除 `<gdiplus.h>`。
+  - [matchmaking_view.cpp](../../Tenhou.Client/src/matchmaking_view.cpp)：匹配面板 `592` 底图迁入 Direct2D，移除 `<gdiplus.h>`。
+  - [offline_lobby_view.cpp](../../Tenhou.Client/src/offline_lobby_view.cpp)：大厅视口背景、`592` 面板底图与认定证书 20 ms 缩放/淡入淡出动画（移除 `Gdiplus::Bitmap` 离屏缓存与 `ColorMatrix` 软件缩放）全部迁入 Direct2D + DirectWrite（仅 `SaveProfileImage` 保留 GDI+ PNG 文件编码器）。
+
+### 验收覆盖范围
+
+- **静态与编译检查**：MSVC C++17 `/W4 /WX /utf-8 /EHsc` x64 Release 下 `Tenhou.Client` 与 `Tenhou.Client.Tests` 全目标零警告通过；`settlement_view.cpp`、`match_intro_view.cpp`、`action_selection_view.cpp`、`welcome_view.cpp`、`matchmaking_view.cpp` 均已零 `<gdiplus.h>` 依赖。
+- **自动化检查**：`ctest` **9/9** 全量通过（覆盖 `client_presentation` 中三规则结算页、开局/再开介绍、认定证书 `CheckCertificationPaint`、牌桌 D2D/GDI+ 回归与 `client_phase_d` 等）。
+- **实窗冒烟验证**：独立 `--config-dir` 启动默认欢迎页与 `--offline-lobby` 两个场景，确认窗口正常渲染、收到 `WM_CLOSE` 后保存配置并以 `EXIT code=0` 干净退出，无 `ERROR` 日志。

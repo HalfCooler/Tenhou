@@ -159,7 +159,7 @@ namespace tenhou {
                                   ? std::vector<TableTile>{}
                                   : BuildTableScene(before, sort ? false : sort_self);
         const auto current = BuildTableScene(after, sort_self);
-        std::vector<bool> used(previous.size(), false);
+        std::vector used(previous.size(), false);
         const double unit = canvas_width / 1024.0;
 
         const bool actor = SeatPresent(after.seat_mask, event.who);
@@ -611,7 +611,7 @@ namespace tenhou {
                 if (std::stoi(event.attributes.at("step")) != 1) return {};
                 // 145 is the declaration effect, also retained when a voiced call exists.
                 return gender == 'M' || gender == 'F'
-                           ? std::vector<unsigned>{145, voice(145, 146, 150)}
+                           ? std::vector{145, voice(145, 146, 150)}
                            : std::vector<unsigned>{145};
             case ReplayEventKind::Dora: return {}; // SE_DORA (111) is the start/yakuman sound.
             case ReplayEventKind::Win: return {

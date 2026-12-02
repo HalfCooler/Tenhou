@@ -1,6 +1,6 @@
 #pragma once
+#include "d2d_canvas.hpp"
 #include "original_display.hpp"
-#include "paint_buffer.hpp"
 #include <functional>
 
 namespace tenhou {
@@ -45,6 +45,7 @@ namespace tenhou {
         static LRESULT CALLBACK OkProcedure(HWND, UINT, WPARAM, LPARAM);
 
         void Paint(HDC dc);
+        void PaintD2D(ID2D1RenderTarget &rt, int width, int height);
 
         void Arrange() const;
 
@@ -57,7 +58,7 @@ namespace tenhou {
         std::function<void()> finished_;
         std::function<void(unsigned)> play_sound_;
         DisplayArtwork artwork_;
-        PaintBuffer buffer_;
+        d2d::WindowSurface d2d_surface_;
         Image background_;
         std::filesystem::path directory_;
         ReplayState state_;

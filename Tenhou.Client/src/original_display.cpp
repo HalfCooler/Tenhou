@@ -95,7 +95,7 @@ namespace tenhou {
                 throw std::runtime_error("Invalid display sprite downsample dimensions");
             if (dst_w == src.width && dst_h == src.height) return src;
             // Horizontal pass: src (src.width x src.height) -> mid (dst_w x src.height) in premultiplied float BGRA.
-            std::vector<float> mid(static_cast<std::size_t>(dst_w) * src.height * 4, 0.0f);
+            std::vector mid(static_cast<std::size_t>(dst_w) * src.height * 4, 0.0f);
             const double scale_x = static_cast<double>(src.width) / static_cast<double>(dst_w);
             for (int dx = 0; dx < dst_w; ++dx) {
                 const double x0 = dx * scale_x;

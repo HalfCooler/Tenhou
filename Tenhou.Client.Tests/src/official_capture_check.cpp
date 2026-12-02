@@ -445,7 +445,7 @@ namespace {
                     if (decoded.rfind("/lobby ", 0) == 0 && session.snapshot.phase == LobbyPhase::Lobby) {
                         const auto room = decoded.substr(7);
                         const auto out = session.SubmitOriginLobby("change", room);
-                        Require(out == std::vector<std::string>{raw_xml},
+                        Require(out == std::vector{raw_xml},
                                 "Room change wire mismatch at seq=" + std::to_string(ev.seq));
                     }
                 } else if (msg.tag == "JOIN" && msg.attributes.count("t")) {
@@ -453,7 +453,7 @@ namespace {
                     const auto comma = t.find(',');
                     Require(comma != std::string::npos, "Expected lobby,type in JOIN");
                     const auto out = session.SubmitOriginLobby("join", t.substr(comma + 1));
-                    Require(out == std::vector<std::string>{raw_xml},
+                    Require(out == std::vector{raw_xml},
                             "Private JOIN wire mismatch at seq=" + std::to_string(ev.seq));
                 } else if (msg.tag == "D") {
                     const auto &choices = session.snapshot.actions.choices;
@@ -956,18 +956,18 @@ namespace {
         // Mirrors origin tenhou.exe.c:90593-90661 (FUN_00488220 "od eat 0") and ORIGIN.md observation #3:
         // Without manzu, suit order shifts to (pin, sou, man); when 9m arrives, 9m sorts after sou and before honors.
         std::array<int, 3> order{0, 1, 2};
-        std::vector<int> hand{40, 44, 76, 80, 108, 124}; // 2p, 3p, 2s, 3s, East, Red (no manzu)
+        std::vector hand{40, 44, 76, 80, 108, 124}; // 2p, 3p, 2s, 3s, East, Red (no manzu)
         UpdateOriginSuitOrder(order, hand);
         Require((order == std::array<int, 3>{2, 0, 1}), "Absent manzu did not move man suit behind pin and sou");
         SortOriginHand(hand, order);
-        Require((hand == std::vector<int>{40, 44, 76, 80, 108, 124}), "Unexpected pin/sou/honor order");
+        Require((hand == std::vector{40, 44, 76, 80, 108, 124}), "Unexpected pin/sou/honor order");
 
         // Keep 9m (tile 32): all three suits now present, so suit order stays (pin, sou, man).
         hand.push_back(32);
         UpdateOriginSuitOrder(order, hand);
         Require((order == std::array<int, 3>{2, 0, 1}), "All-three-suit hand should preserve existing suit order");
         SortOriginHand(hand, order);
-        Require((hand == std::vector<int>{40, 44, 76, 80, 32, 108, 124}),
+        Require((hand == std::vector{40, 44, 76, 80, 32, 108, 124}),
                 "9m did not sort after sou and before honors");
 
         // Discard all pinzu while keeping sou and 9m -> pin moves behind sou and man: (sou, man, pin).
@@ -975,7 +975,7 @@ namespace {
         UpdateOriginSuitOrder(order, hand);
         Require((order == std::array<int, 3>{1, 2, 0}), "Absent pinzu did not move behind sou and man");
         SortOriginHand(hand, order);
-        Require((hand == std::vector<int>{76, 80, 32, 108, 124}), "Expected sou, 9m, honors");
+        Require((hand == std::vector{76, 80, 32, 108, 124}), "Expected sou, 9m, honors");
         std::cout << "PASS origin auto-sort suit order (od eat 0)\n";
     }
 }

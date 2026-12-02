@@ -4,8 +4,6 @@
 #include "room_settings_view.hpp"
 #include "win32_utf.hpp"
 #include <commctrl.h>
-#include <objidl.h>
-#include <gdiplus.h>
 #include <algorithm>
 #include <stdexcept>
 
@@ -219,8 +217,10 @@ LRESULT CALLBACK Hover(const HWND window, const UINT message, const WPARAM wp, c
             const auto &frame = artwork_.Get(592);
             if (frame.width <= 0 || frame.height <= 0 || frame.bgra.empty())
                 throw std::runtime_error("Invalid lobby resource 592 dimensions");
-            Gdiplus::Graphics graphics(dc);
-            artwork_.Sprite(graphics, 592, 0, 0);
+            d2d_surface_.PaintDc(dc, {0, 0, 590, 430}, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+                rt.Clear(d2d::Rgba(255, 255, 255));
+                d2d::DrawImage(rt, frame, d2d::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)));
+            });
         } catch (const std::exception &) {
             const RECT panel{0, 0, 590, 430};
             FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));

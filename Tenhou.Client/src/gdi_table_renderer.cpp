@@ -255,7 +255,7 @@ namespace tenhou {
                                                      {0, 0, 0, 1, 0},
                                                      {dr, dg, db, 0, 1}}};
                     };
-                    const Gdiplus::ColorMatrix colors[]{
+                    constexpr Gdiplus::ColorMatrix colors[]{
                         matrix(1, 1, 1, 0, 0, 0),
                         matrix(.95f, .5f, .75f, 0, .5f, .25f),
                         matrix(.5f, 1, 1, .5f, 0, 0),

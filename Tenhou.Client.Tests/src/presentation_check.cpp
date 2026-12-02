@@ -127,8 +127,8 @@ namespace tenhou {
                 return a.kind == "open_kan";
             }), "Direct hand selection removed the open kan button action");
             view.sequencer_.selection().Pick(actions, 8);
-            require(view.sequencer_.selection().Selectable(actions) == std::vector<int>({8, 12}) &&
-                view.sequencer_.selection().selected == std::vector<int>{8}, "First picked tile did not constrain candidates");
+            require(view.sequencer_.selection().Selectable(actions) == std::vector({8, 12}) &&
+                view.sequencer_.selection().selected == std::vector{8}, "First picked tile did not constrain candidates");
             const auto chi = view.sequencer_.selection().Pick(actions, 12);
             require(chi < actions.choices.size() && actions.choices[chi].kind == "chi",
                 "Two compatible hand tiles did not confirm chi");
@@ -364,7 +364,7 @@ namespace tenhou {
                 fields["seq"] = fields["event_seq"] = "3";
                 fields["events"] = "2:start:0:-1:-1;3:exchange:1:-1:-1";
                 receive({"VSTATE", fields});
-                require(view.Snapshot().actions.revision == revision && view.sequencer_.selection().selected == std::vector<int>({0,4,8}) &&
+                require(view.Snapshot().actions.revision == revision && view.sequencer_.selection().selected == std::vector({0,4,8}) &&
                     view.sequencer_.pressed_tile() == 8 && view.sequencer_.selection().Confirm(view.Snapshot().actions) == 0,
                     "Peer exchange interrupted the local selection or mouse press");
                 fields["phase"] = "missing"; fields["actions"] = "dingque:0;dingque:1;dingque:2"; fields["window"] = "2";
@@ -688,7 +688,7 @@ namespace {
             }
             ReplayState opening_state; opening_state.variant = opening_state.initialized = true;
             opening_state.wall.InitVariant(rounds == 8 ? 108 : 144, 52, 0, 0);
-            const std::vector<int> order{48,0,44,4,40,8,36,12,32,16,28,20,24};
+            const std::vector order{48,0,44,4,40,8,36,12,32,16,28,20,24};
             for (auto &player: opening_state.players) player.hand.assign(13, -1);
             opening_state.players[0].hand = order; std::sort(opening_state.players[0].hand.begin(), opening_state.players[0].hand.end());
             opening_state.players[0].deal_hand = order;
@@ -710,7 +710,7 @@ namespace {
             opening.Tick(opening.wall_tiles() / 2 - opening.steps());
             Check(opening.Frame().turn == -1 && opening.dealt() == 0, "Wall setup highlighted a dealing seat");
             while (opening.Active() && !opening.dealt()) opening.Tick();
-            Check(opening.Frame().players[0].hand == std::vector<int>(order.begin(), order.begin() + 4),
+            Check(opening.Frame().players[0].hand == std::vector(order.begin(), order.begin() + 4),
                 "Variant first deal packet arrived already sorted");
             std::vector<int> actors;
             int last = -1;
@@ -736,7 +736,7 @@ namespace {
                 && std::abs(flight[2].x - 2 * flight[1].x + flight[0].x) <= 1
                 && std::abs(flight[2].y - 2 * flight[1].y + flight[0].y) <= 1,
                 "Deal flight did not advance at a constant step");
-            Check(actors == std::vector<int>{0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3},
+            Check(actors == std::vector{0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3},
                 "Dealing highlight did not follow each packet's recipient");
             auto scene = opening.Scene(art); std::vector<std::pair<int,int>> slots;
             for (const auto &tile: scene) if (tile.tile.direction == 0 && std::string(tile.tile.role) == "hand")
@@ -804,7 +804,7 @@ namespace {
         ReplayEvent draw; draw.kind = ReplayEventKind::Draw; draw.who = 0;
         const auto origin = [&](const TableTile &tile) {
             const auto &image = art.Get(tile); const auto shift = art.Offset(tile);
-            return std::pair<int,int>{image.x + shift.x, image.y + shift.y};
+            return std::pair{image.x + shift.x, image.y + shift.y};
         };
         const auto transition = BuildReplayTransition(before, after, draw, 12, 1440, origin);
         const auto position = before.wall.Position(141); // Two tail flowers followed by the ordinary replacement.

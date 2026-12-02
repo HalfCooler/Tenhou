@@ -104,11 +104,15 @@ namespace tenhou {
         int LoadSoundMode() const;
         void SaveSoundMode(int mode) const;
         void SaveSoundVolume(int volume) const;
+        std::string LoadSoundOverride(std::string_view key) const;
+        void SaveSoundOverride(std::string_view key, std::optional<std::string_view> value) const;
 
         int LoadMusicMasterVolume() const;
         void SaveMusicMasterVolume(int volume) const;
         int LoadMusicTrackVolume(std::string_view key) const;
         void SaveMusicTrackVolume(std::string_view key, int volume) const;
+        std::string LoadMusicTrackFile(std::string_view key) const;
+        void SaveMusicTrackFile(std::string_view key, std::optional<std::string_view> value) const;
 
         std::string LoadReplayDirectory() const;
         void SaveReplayDirectory(std::optional<std::string_view> directory) const;

@@ -573,7 +573,7 @@ namespace tenhou {
         table_->Show(view_ == "replay");
         lobby_->Show(view_ == "lobby");
         lobby_->SetWelcomeMusic(view_ == "welcome", welcome_->OfficialServer());
-        lobby_->SetOfflineLobbyMusic(view_ == "offline_lobby" ? std::optional<bool>(offline_lobby_->contest()) : std::nullopt);
+        lobby_->SetOfflineLobbyMusic(view_ == "offline_lobby" ? std::optional(offline_lobby_->contest()) : std::nullopt);
         Layout();
         LoadResources();
         if (view_ == "offline_lobby") offline_lobby_->Show(true);

@@ -21,4 +21,4 @@ $build = Join-Path $PSScriptRoot "obj/native/$Configuration"
 Invoke-TenhouNativeBuild -SourceDirectory $PSScriptRoot -BuildDirectory $build `
     -OutputDirectory $output -Configuration $Configuration -Target tenhou_rebuild -CMake $CMake -VsDevCmd $VsDevCmd -Fresh:$Fresh
 Copy-TenhouBuildOutput $PSScriptRoot $output `
-    -ResourceCleanupScript (Join-Path $build 'generated/remove_retired_sprites.cmake') -CMake $CMake
+    -ResourceCleanupScript (Join-Path $build 'generated/remove_retired_sprites.cmake') -CMake $CMake                                                                                                          

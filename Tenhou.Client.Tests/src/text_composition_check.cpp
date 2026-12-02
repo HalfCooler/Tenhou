@@ -35,7 +35,7 @@ namespace {
         void Clear() { GdiFlush(); std::fill_n(pixels, static_cast<std::size_t>(width) * height, 0x293544); }
         std::vector<std::uint32_t> Pixels() const {
             GdiFlush();
-            std::vector<std::uint32_t> result(pixels, pixels + static_cast<std::size_t>(width) * height);
+            std::vector result(pixels, pixels + static_cast<std::size_t>(width) * height);
             for (auto &p : result) p &= 0xffffff;
             return result;
         }

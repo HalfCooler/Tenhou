@@ -1,8 +1,6 @@
 #include "action_selection_view.hpp"
 #include "network_protocol.hpp"
 #include "win32_utf.hpp"
-#include <objidl.h>
-#include <gdiplus.h>
 #include <algorithm>
 #include <stdexcept>
 
@@ -35,6 +33,7 @@ namespace tenhou {
     }
 
     ActionSelectionView::~ActionSelectionView() {
+        d2d_surface_.Reset();
         if (IsWindow(window_)) DestroyWindow(window_);
         if (font_) DeleteObject(font_);
     }
@@ -112,23 +111,21 @@ namespace tenhou {
         InvalidateRect(window_, nullptr, FALSE);
     }
 
-    void ActionSelectionView::Paint(const HDC dc) const {
-        RECT r{};
-        GetClientRect(window_, &r);
-        const auto brush = CreateSolidBrush(RGB(20, 40, 40));
-        FillRect(dc, &r, brush);
-        DeleteObject(brush);
-        const auto old = SelectObject(dc, font_);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(255, 244, 210));
+    void ActionSelectionView::PaintD2D(ID2D1RenderTarget &rt, const int width, const int) const {
+        rt.Clear(d2d::Rgba(20, 40, 40));
         const auto name = selection_.group == "chi" ? L"吃" : selection_.group == "pon" ? L"碰" : L"杠";
         const auto text = std::wstring(name) + L"  —  " + std::to_wstring(page_ + 1) + L" / " + std::to_wstring(
                               std::max<std::size_t>(1, (selection_.indices.size() + 5) / 6));
-        r.left += 8;
-        r.top += 5;
-        r.bottom = 28;
-        DrawTextW(dc, text.c_str(), -1, &r, DT_SINGLELINE);
-        SelectObject(dc, old);
+        d2d::DrawTextString(rt, text, d2d::RectF(8.0f, 5.0f, static_cast<float>(std::max(1, width - 16)), 23.0f),
+                      14.0f, L"MS UI Gothic", d2d::Rgba(255, 244, 210), 0, 0, false, true, true);
+    }
+
+    void ActionSelectionView::Paint(const HDC dc) {
+        RECT r{};
+        GetClientRect(window_, &r);
+        d2d_surface_.PaintDc(dc, r, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            PaintD2D(rt, w, h);
+        });
     }
 
     void ActionSelectionView::PaintChoice(const DRAWITEMSTRUCT &item) {
@@ -136,36 +133,34 @@ namespace tenhou {
         if (n >= selection_.indices.size()) return;
         const auto &a = actions_.choices.at(selection_.indices[n]);
         RECT r = item.rcItem;
-        const auto brush = CreateSolidBrush(item.itemState & ODS_SELECTED ? RGB(62, 100, 85) : RGB(38, 67, 62));
-        FillRect(item.hDC, &r, brush);
-        DeleteObject(brush);
-        const auto old = SelectObject(item.hDC, font_);
-        SetBkMode(item.hDC, TRANSPARENT);
-        SetTextColor(item.hDC, RGB(250, 245, 220));
-        try {
-            if (!artwork_.width()) artwork_.Load(directory_, width_);
-            Gdiplus::Graphics graphics(item.hDC);
-            const auto tiles = BuildCandidateTiles(a, game_);
-            const int w = std::min(36L, (r.right - 16) / std::max<int>(1, static_cast<int>(tiles.size()))), h =
-                    std::min(54L, r.bottom - 28);
-            for (std::size_t i = 0; i < tiles.size(); ++i) {
-                const auto &im = artwork_.Get({'k', 0, tiles[i].tile, 0}, red_).image;
-                Gdiplus::Bitmap bitmap(im.width, im.height, im.width * 4, PixelFormat32bppARGB, const_cast<BYTE *>(im.bgra.data()));
-                graphics.DrawImage(&bitmap, 8 + static_cast<int>(i) * w, 3, w, h);
-                if (tiles[i].context) {
-                    Gdiplus::Pen gold(Gdiplus::Color(255, 255, 210, 100), 2);
-                    graphics.DrawRectangle(&gold, 8 + static_cast<int>(i) * w, 3, w, h);
+        d2d_surface_.PaintDc(item.hDC, r, [&](ID2D1RenderTarget &rt, const int bw, const int bh) {
+            rt.Clear((item.itemState & ODS_SELECTED) ? d2d::Rgba(62, 100, 85) : d2d::Rgba(38, 67, 62));
+            try {
+                if (!artwork_.width()) artwork_.Load(directory_, width_);
+                const auto tiles = BuildCandidateTiles(a, game_);
+                const int w = std::min(36, (bw - 16) / std::max(1, static_cast<int>(tiles.size())));
+                const int h = std::min(54, bh - 28);
+                for (std::size_t i = 0; i < tiles.size(); ++i) {
+                    const auto &im = artwork_.Get({'k', 0, tiles[i].tile, 0}, red_).image;
+                    const auto dest = d2d::RectF(static_cast<float>(8 + static_cast<int>(i) * w), 3.0f,
+                                                 static_cast<float>(w), static_cast<float>(h));
+                    d2d::DrawImage(rt, im, dest);
+                    if (tiles[i].context) {
+                        d2d::DrawRect(rt, dest, d2d::Rgba(255, 210, 100), 2.0f);
+                    }
                 }
+                const auto caption = a.kind == "closed_kan" ? L"暗杠" : a.kind == "added_kan" ? L"补杠" :
+                    a.kind == "open_kan" ? L"明杠" : a.kind == "chi" ? L"吃" : L"碰";
+                d2d::DrawTextString(rt, caption,
+                              d2d::RectF(6.0f, static_cast<float>(bh - 24),
+                                         static_cast<float>(std::max(1, bw - 10)), 24.0f),
+                              14.0f, L"MS UI Gothic", d2d::Rgba(250, 245, 220), 0, 1, false, true, true);
+            } catch (const std::exception &) {
+                const auto text = Utf8ToWide(a.label);
+                d2d::DrawTextString(rt, text, d2d::RectF(0.0f, 0.0f, static_cast<float>(bw), static_cast<float>(bh)),
+                              14.0f, L"MS UI Gothic", d2d::Rgba(250, 245, 220), 0, 0, true, false, true);
             }
-            const auto caption = a.kind == "closed_kan" ? L"暗杠" : a.kind == "added_kan" ? L"补杠" :
-                a.kind == "open_kan" ? L"明杠" : a.kind == "chi" ? L"吃" : L"碰";
-            RECT label{6, r.bottom - 24, r.right - 4, r.bottom};
-            DrawTextW(item.hDC, caption, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-        } catch (const std::exception &) {
-            const auto text = Utf8ToWide(a.label);
-            DrawTextW(item.hDC, text.c_str(), -1, &r, DT_WORDBREAK);
-        }
-        SelectObject(item.hDC, old);
+        });
         if (item.itemState & ODS_FOCUS) {
             InflateRect(&r, -2, -2);
             DrawFocusRect(item.hDC, &r);
@@ -196,7 +191,16 @@ namespace tenhou {
             case WM_SIZE:        self->Arrange(); return 0;
             case WM_COMMAND:     self->Command(LOWORD(wp)); return 0;
             case WM_DRAWITEM:    self->PaintChoice(*reinterpret_cast<DRAWITEMSTRUCT*>(lp)); return TRUE;
-            case WM_PAINT:       self->buffer_.Paint(w, [&](const HDC dc) { self->Paint(dc); }); return 0;
+            case WM_PAINT:
+                if (!self->d2d_surface_.PaintWindow(w, [&](ID2D1RenderTarget &rt, const int cw, const int ch) {
+                        self->PaintD2D(rt, cw, ch);
+                    })) {
+                    PAINTSTRUCT ps{};
+                    const HDC dc = BeginPaint(w, &ps);
+                    self->Paint(dc);
+                    EndPaint(w, &ps);
+                }
+                return 0;
             case WM_PRINTCLIENT: self->Paint(reinterpret_cast<HDC>(wp)); return 0;
             default: break;
             }

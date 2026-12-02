@@ -1,7 +1,7 @@
 #pragma once
 #include "action_selection_scene.hpp"
+#include "d2d_canvas.hpp"
 #include "table_scene.hpp"
-#include "paint_buffer.hpp"
 #include <functional>
 
 namespace tenhou {
@@ -28,7 +28,8 @@ namespace tenhou {
 
         void Arrange() const;
 
-        void Paint(HDC dc) const;
+        void Paint(HDC dc);
+        void PaintD2D(ID2D1RenderTarget &rt, int width, int height) const;
 
         void PaintChoice(const DRAWITEMSTRUCT &item);
 
@@ -37,7 +38,7 @@ namespace tenhou {
         HWND window_ = nullptr;
         std::array<HWND, 9> buttons_{}; // six choices, previous, next, cancel
         HFONT font_ = nullptr;
-        PaintBuffer buffer_;
+        d2d::WindowSurface d2d_surface_;
         TableArtwork artwork_;
         std::filesystem::path directory_;
         int width_ = 1440;

@@ -1268,7 +1268,7 @@ namespace tenhou {
             impl_->EnsureSwap(parent, area);
             if (impl_->frame_waitable) WaitForSingleObjectEx(impl_->frame_waitable, 1000, TRUE);
             impl_->Render(impl_->swap_target.Get(), frame, area, true);
-            DXGI_PRESENT_PARAMETERS params{};
+            constexpr DXGI_PRESENT_PARAMETERS params{};
             Check(impl_->swap->Present1(impl_->sync_interval, 0, &params), "Cannot present table swap chain");
             ++impl_->presented_frames;
         });

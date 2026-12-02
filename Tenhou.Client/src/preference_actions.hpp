@@ -20,7 +20,7 @@ namespace tenhou {
             const auto &a = actions.choices[i];
             if (pass
                     ? a.kind == "skip"
-                    : (a.kind == "discard" && a.tiles == std::vector<int>{state.players[0].drawn_tile})) return i;
+                    : (a.kind == "discard" && a.tiles == std::vector{state.players[0].drawn_tile})) return i;
         }
         return none;
     }

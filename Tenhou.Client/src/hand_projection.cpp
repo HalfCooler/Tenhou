@@ -77,7 +77,7 @@ namespace tenhou {
     }
 
     std::pair<int, int> HandProjection::ActionAnchor(const OnlineState &online, const TileGeometryCatalog &geometry) {
-        std::pair<int, int> anchor{0, 0};
+        std::pair anchor{0, 0};
         const bool red = (online.type & 2) == 0;
         for (const auto &t: BuildTableScene(Project(online), false))
             if (t.direction == 0 && std::string_view(t.role) == "hand") {

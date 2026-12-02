@@ -194,11 +194,11 @@ int main() {
         Check(!timing.AdvanceRules(2700), "Clearing rules cancels queued timer messages");
         using Phase = OfflineLobbyTiming::CertificatePhase;
         timing.ResetCertificate(0);
-        Check(timing.CertificateFrame(0) == std::pair<float, float>{1.f, .01f} &&
+        Check(timing.CertificateFrame(0) == std::pair{1.f, .01f} &&
               timing.CertificateStatus(1979) == Phase::Opening && timing.CertificateStatus(1980) == Phase::Ready,
               "Certification fade gates its OK button");
         Check(timing.CloseCertificate(2000) && !timing.CloseCertificate(2001) &&
-              timing.CertificateFrame(2020) == std::pair<float, float>{.8f, .8f} &&
+              timing.CertificateFrame(2020) == std::pair{.8f, .8f} &&
               timing.CertificateStatus(2419) == Phase::Closing && timing.CertificateStatus(2420) == Phase::Finished,
               "Certification closes using stepped zoom and opacity");
 

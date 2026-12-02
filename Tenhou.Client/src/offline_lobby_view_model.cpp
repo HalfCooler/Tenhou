@@ -7,13 +7,18 @@ namespace tenhou {
         service_backed_ = service_backed;
     }
 
-    void OfflineLobbyViewModel::SyncServiceSnapshot(const LobbySnapshot &snapshot) {
+    bool OfflineLobbyViewModel::SyncServiceSnapshot(const LobbySnapshot &snapshot) {
         service_pending_ = snapshot.origin_pending;
         service_error_ = snapshot.origin_error;
-        if (!snapshot.origin_lobby) return;
+        if (!snapshot.origin_lobby) return false;
+        official_ = snapshot.official;
+        service_ready_ = !snapshot.recovering &&
+                         (snapshot.phase == LobbyPhase::Lobby || snapshot.phase == LobbyPhase::Matching);
         const std::string previous_room = lobby_.room();
         lobby_ = *snapshot.origin_lobby;
-        if (lobby_.room() != previous_room) move_declined_ = false;
+        const bool moved = lobby_.room() != previous_room;
+        if (moved) move_declined_ = false;
+        return moved;
     }
 
     void OfflineLobbyViewModel::SelectOuterTab(const int tab) {
@@ -27,6 +32,24 @@ namespace tenhou {
     void OfflineLobbyViewModel::SetProfileSelectors(const unsigned lifetime, const unsigned monthly) {
         lifetime_profile_ = lifetime;
         if (ValidMonthlyProfile(monthly)) monthly_profile_ = monthly;
+    }
+
+    void OfflineLobbyViewModel::SetLifetimeProfile(const unsigned lifetime) {
+        lifetime_profile_ = lifetime;
+    }
+
+    bool OfflineLobbyViewModel::SetMonthlyProfile(const unsigned monthly) {
+        if (!ValidMonthlyProfile(monthly) || monthly_profile_ == monthly) return false;
+        monthly_profile_ = monthly;
+        return true;
+    }
+
+    bool OfflineLobbyViewModel::IsPending() const {
+        return lobby_.pending().has_value() || !service_pending_.empty() || (service_backed_ && !service_ready_);
+    }
+
+    bool OfflineLobbyViewModel::IsBusy() const {
+        return IsPending() || lobby_.reservations() != 0;
     }
 
     std::string OfflineLobbyViewModel::RoomTitle() const {
@@ -80,9 +103,9 @@ namespace tenhou {
         move_declined_ = false;
         service_error_.clear();
         if (service_backed_) {
-            service_pending_ = *normalized;
             return OfflineLobbyCommand{"change", *normalized};
         }
+        if (*normalized == lobby_.room()) return std::nullopt;
         if (!lobby_.RequestMove(*normalized)) {
             move_declined_ = true;
             return std::nullopt;
@@ -100,6 +123,17 @@ namespace tenhou {
             move_declined_ = true;
         }
         return ok;
+    }
+
+    void OfflineLobbyViewModel::DeclineOfflineMove() {
+        lobby_.DeclineMove();
+        move_declined_ = true;
+    }
+
+    void OfflineLobbyViewModel::ResetTransientState() {
+        lobby_.Cancel();
+        lobby_.DeclineMove();
+        move_declined_ = false;
     }
 
     std::optional<OfflineLobbyCommand> OfflineLobbyViewModel::ToggleReservation(const unsigned slot) {
@@ -123,12 +157,16 @@ namespace tenhou {
         if (!lobby_.contest()) return std::nullopt;
         const auto status = lobby_.ContestAction(now_seconds);
         if (status == ContestStatus::Register || status == ContestStatus::Unregistered) {
-            if (service_backed_) return OfflineLobbyCommand{"register", lobby_.room()};
+            if (service_backed_) return OfflineLobbyCommand{"register", ""};
             lobby_.RegisterContest(now_seconds);
             return std::nullopt;
         }
         if (status == ContestStatus::Open) {
-            if (service_backed_) return OfflineLobbyCommand{"join", lobby_.room()};
+            if (service_backed_) {
+                const auto *contest = lobby_.Contest();
+                if (!contest) return std::nullopt;
+                return OfflineLobbyCommand{"join", std::to_string(contest->rule)};
+            }
             lobby_.ReserveContest(now_seconds);
             return std::nullopt;
         }

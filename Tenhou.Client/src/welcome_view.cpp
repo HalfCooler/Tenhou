@@ -6,8 +6,6 @@
 #include "variant_artwork.hpp"
 #include "window_layout.hpp"
 #include "win32_utf.hpp"
-#include <objidl.h>
-#include <gdiplus.h>
 #include <algorithm>
 #include <charconv>
 #include <stdexcept>
@@ -37,16 +35,6 @@ namespace tenhou {
             HBRUSH brush = CreateSolidBrush(color);
             FillRect(dc, &rectangle, brush);
             DeleteObject(brush);
-        }
-
-        void ImageAt(const HDC dc, const Image &image, const int x, const int y) {
-            if (image.bgra.empty()) return;
-            Gdiplus::Graphics graphics(dc);
-            Gdiplus::Bitmap bitmap(image.width, image.height, image.width * 4, PixelFormat32bppARGB,
-                                   const_cast<BYTE *>(image.bgra.data()));
-            if (bitmap.GetLastStatus() != Gdiplus::Ok || graphics.DrawImage(&bitmap, x, y, image.width, image.height) !=
-                Gdiplus::Ok)
-                throw std::runtime_error("Welcome image drawing failed");
         }
     } // namespace
 
@@ -336,35 +324,27 @@ namespace tenhou {
         }
     }
 
+    void WelcomeView::PaintViewD2D(ID2D1RenderTarget &rt, const int width, const int height) {
+        rt.Clear(d2d::Rgba(30, 40, 50));
+        if (background_.bgra.empty() || width <= 0 || height <= 0) return;
+        d2d::DrawImage(rt, background_, d2d::RectF(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)));
+    }
+
     void WelcomeView::PaintView(const HDC dc) {
         RECT bounds{};
         GetClientRect(viewport_, &bounds);
-        Fill(dc, bounds, RGB(30, 40, 50));
-        if (background_.bgra.empty() || bounds.right <= 0 || bounds.bottom <= 0) return;
-        if (bounds.right == background_.width && bounds.bottom == background_.height) {
-            ImageAt(dc, background_, 0, 0);
-        } else {
-            Gdiplus::Bitmap bmp(background_.width, background_.height, background_.width * 4,
-                                PixelFormat32bppARGB, const_cast<BYTE *>(background_.bgra.data()));
-            Gdiplus::Graphics g(dc);
-            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            g.DrawImage(&bmp, Gdiplus::Rect(0, 0, bounds.right, bounds.bottom),
-                        0, 0, background_.width, background_.height, Gdiplus::UnitPixel);
-        }
+        view_surface_.PaintDc(dc, bounds, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            PaintViewD2D(rt, w, h);
+        });
     }
 
     void WelcomeView::PaintPanel(const HDC dc) {
-        Fill(dc, {0, 0, 728, 330}, RGB(255, 255, 255));
-        if (!banner_.bgra.empty() && (banner_.width != 728 || banner_.height != 330)) {
-            Gdiplus::Bitmap bmp(banner_.width, banner_.height, banner_.width * 4,
-                                PixelFormat32bppARGB, const_cast<BYTE *>(banner_.bgra.data()));
-            Gdiplus::Graphics g(dc);
-            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            g.DrawImage(&bmp, Gdiplus::Rect(0, 0, 728, 330),
-                        0, 0, banner_.width, banner_.height, Gdiplus::UnitPixel);
-        } else {
-            ImageAt(dc, banner_, 0, 0);
-        }
+        panel_surface_.PaintDc(dc, {0, 0, 728, 330}, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            rt.Clear(d2d::Rgba(255, 255, 255));
+            if (!banner_.bgra.empty()) {
+                d2d::DrawImage(rt, banner_, d2d::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)));
+            }
+        });
         const auto old_font = SelectObject(dc, font_);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(90, 90, 90));
@@ -512,14 +492,18 @@ LRESULT CALLBACK WelcomeView::ViewProc(const HWND window, const UINT message, co
             return 0;
         }
         if (view && message == WM_PAINT) {
-            PAINTSTRUCT paint{};
-            HDC dc = BeginPaint(window, &paint);
-            try { view->PaintView(dc); } catch (const std::exception &error) {
-                EndPaint(window, &paint);
+            try {
+                if (!view->view_surface_.PaintWindow(window, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+                        view->PaintViewD2D(rt, w, h);
+                    })) {
+                    PAINTSTRUCT paint{};
+                    HDC dc = BeginPaint(window, &paint);
+                    view->PaintView(dc);
+                    EndPaint(window, &paint);
+                }
+            } catch (const std::exception &error) {
                 SendMessageW(view->parent_, WM_APP + 1, 0, reinterpret_cast<LPARAM>(error.what()));
-                return 0;
             }
-            EndPaint(window, &paint);
             return 0;
         }
         return DefWindowProcW(window, message, wparam, lparam);

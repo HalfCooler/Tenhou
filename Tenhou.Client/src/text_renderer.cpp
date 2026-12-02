@@ -1,7 +1,9 @@
 #include "text_renderer.hpp"
+#include "text_catalog.hpp"
 #include "win32_utf.hpp"
 #include <usp10.h>
 #include <algorithm>
+#include <asset_catalog.hpp>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -9,6 +11,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <text_render_profile.hpp>
 #include <unordered_map>
 
 namespace tenhou {

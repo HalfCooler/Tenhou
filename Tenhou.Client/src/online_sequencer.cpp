@@ -440,7 +440,7 @@ namespace tenhou {
                 return fx;
             }
             if ((automatic_[2] || s.game.players[0].reach >= 2) && c.kind == "discard" &&
-                c.tiles == std::vector<int>{s.game.players[0].drawn_tile} &&
+                c.tiles == std::vector{s.game.players[0].drawn_tile} &&
                 std::all_of(choices.begin(), choices.end(),
                             [](const OnlineAction &a) { return a.kind == "discard"; })) {
                 if (!automatic_discard_at_ || ctx.tick_ms < automatic_discard_at_) return fx;

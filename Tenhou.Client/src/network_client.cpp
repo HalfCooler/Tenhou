@@ -624,7 +624,7 @@ namespace tenhou {
                 if (options.native_service && native_token.empty() && !options.session_file.empty() &&
                     std::filesystem::exists(options.session_file)) {
                     std::ifstream file(options.session_file, std::ios::binary);
-                    native_token.assign(std::istreambuf_iterator<char>(file), {});
+                    native_token.assign(std::istreambuf_iterator(file), {});
                     if (native_token.size() != 64 || !std::all_of(native_token.begin(), native_token.end(),
                         [](const char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
                         native_token.clear(); // A damaged recovery hint must not block login.

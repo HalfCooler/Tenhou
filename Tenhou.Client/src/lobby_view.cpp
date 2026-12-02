@@ -194,7 +194,7 @@ namespace tenhou {
             log_("ONLINE AUDIO ERROR " + audio_error_);
             StopAudio();
         }
-        for (unsigned sound_id: fx.play_sounds) ScheduleSound(sound_id, 0);
+        for (const unsigned sound_id: fx.play_sounds) ScheduleSound(sound_id, 0);
         if (fx.start_deferred_sound_timer && !sequencer_.deferred_sounds().empty())
             SetTimer(window_, kTimerDeferredAudio, 25, nullptr);
 
@@ -514,8 +514,7 @@ namespace tenhou {
 
     int LobbyView::HitButton(const std::vector<TableActionButton> &buttons, const int x, const int y) {
         for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
-            const auto &r = it->viewport_rect;
-            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return it->id;
+            if (const auto &r = it->viewport_rect; x >= r.left && x < r.right && y >= r.top && y < r.bottom) return it->id;
         }
         return -1;
     }
@@ -574,8 +573,7 @@ namespace tenhou {
             return;
         preferences_ = ClientPreferences::Load(config_);
         const auto &snapshot = Snapshot();
-        const auto index = PreferenceShortcut(preferences_, double_click, snapshot.game, snapshot.actions);
-        if (index != static_cast<std::size_t>(-1)) {
+        if (const auto index = PreferenceShortcut(preferences_, double_click, snapshot.game, snapshot.actions); index != static_cast<std::size_t>(-1)) {
             log_(std::string("ONLINE SHORTCUT ") + (double_click ? "double" : "right") + " revision=" +
                  std::to_string(snapshot.actions.revision));
             Submit(index);

@@ -83,7 +83,7 @@ namespace tenhou {
         }
 
         void Unique(const std::vector<int> &values) {
-            if (std::set<int>(values.begin(), values.end()).size() != values.size()) Fail("duplicate physical tile");
+            if (std::set(values.begin(), values.end()).size() != values.size()) Fail("duplicate physical tile");
         }
 
         std::string Quote(const std::string &value) {
@@ -183,7 +183,7 @@ namespace tenhou {
             }
             r.has_yakuman = a.count("yakuman") != 0;
             r.yakuman = List(a, "yakuman", 0, 65535, 64);
-            if (std::set<int>(r.yakuman.begin(), r.yakuman.end()).size() != r.yakuman.size()) Fail(
+            if (std::set(r.yakuman.begin(), r.yakuman.end()).size() != r.yakuman.size()) Fail(
                 "duplicate yakuman id");
             if (r.has_yaku && r.has_yakuman) Fail("both yaku and yakuman supplied");
             r.has_ten = a.count("ten") != 0;

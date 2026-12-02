@@ -103,9 +103,9 @@ namespace tenhou {
 
     const std::vector<SettingsChoiceOption> &SettingsSoundModes() {
         static const std::vector<SettingsChoiceOption> kModes{
-            {"0", "标准（音效 + 语音）"},
-            {"1", "仅音效（无语音）"},
-            {"2", "全部静音"},
+            {"0", "标准"},
+            {"1", "以效果音替代语音"},
+            {"2", "分别指定各席语音"},
         };
         return kModes;
     }
@@ -162,7 +162,23 @@ namespace tenhou {
     }
 
     void SettingsStore::SaveSoundVolume(const int volume) const {
-        WritePreferenceInt(config_, "RESOURCE", "SE_VOL", ClampRange(volume, 0, 100));
+        const int clamped = ClampRange(volume, 0, 100);
+        if (clamped == 100) WritePreference(config_, "RESOURCE", "SE_VOL", nullptr);
+        else WritePreferenceInt(config_, "RESOURCE", "SE_VOL", clamped);
+    }
+
+    std::string SettingsStore::LoadSoundOverride(const std::string_view key) const {
+        return PreferenceString(config_, "RESOURCE", std::string(key));
+    }
+
+    void SettingsStore::SaveSoundOverride(const std::string_view key,
+                                          std::optional<std::string_view> value) const {
+        if (!value || value->empty()) {
+            WritePreference(config_, "RESOURCE", std::string(key), nullptr);
+            return;
+        }
+        const std::string copy(*value);
+        WritePreference(config_, "RESOURCE", std::string(key), copy.c_str());
     }
 
     int SettingsStore::LoadMusicMasterVolume() const {
@@ -179,6 +195,20 @@ namespace tenhou {
 
     void SettingsStore::SaveMusicTrackVolume(const std::string_view key, const int volume) const {
         WritePreferenceInt(config_, "RESOURCE", MusicOption(std::string(key)), ClampRange(volume, 0, 200));
+    }
+
+    std::string SettingsStore::LoadMusicTrackFile(const std::string_view key) const {
+        return PreferenceString(config_, "RESOURCE", std::string(key));
+    }
+
+    void SettingsStore::SaveMusicTrackFile(const std::string_view key,
+                                           std::optional<std::string_view> value) const {
+        if (!value || value->empty()) {
+            WritePreference(config_, "RESOURCE", std::string(key), nullptr);
+            return;
+        }
+        const std::string copy(*value);
+        WritePreference(config_, "RESOURCE", std::string(key), copy.c_str());
     }
 
     std::string SettingsStore::LoadReplayDirectory() const {

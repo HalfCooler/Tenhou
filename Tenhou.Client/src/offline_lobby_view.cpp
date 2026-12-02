@@ -90,15 +90,6 @@ namespace tenhou {
             return false;
         }
 
-        void ImageAt(const HDC dc, const Image &image, const int x, const int y) {
-            if (image.bgra.empty()) return;
-            Gdiplus::Graphics graphics(dc);
-            Gdiplus::Bitmap bitmap(image.width, image.height, image.width * 4, PixelFormat32bppARGB,
-                                   const_cast<BYTE *>(image.bgra.data()));
-            if (graphics.DrawImage(&bitmap, x, y, image.width, image.height) != Gdiplus::Ok)
-                throw std::runtime_error("Cannot draw offline lobby artwork");
-        }
-
         RECT QueueBounds(const unsigned slot) {
             constexpr int row_y[]{52, 79, 106, 133, 165, 192};
             const int x = slot % 2 == 0 ? 130 : 220;
@@ -199,6 +190,7 @@ namespace tenhou {
                                        std::function<void(const std::string &)> log, Submit submit)
         : config_(std::move(config)), action_(std::move(action)), log_(std::move(log)),
           submit_(std::move(submit)), parent_(parent) {
+        vm_.SetMode(false, static_cast<bool>(submit_));
         const auto instance = GetModuleHandleW(nullptr);
         try {
             for (const auto *name: {kViewport, kPanel, kCertificate}) {
@@ -257,6 +249,9 @@ namespace tenhou {
     }
 
     OfflineLobbyView::~OfflineLobbyView() {
+        viewport_surface_.Reset();
+        panel_surface_.Reset();
+        certificate_surface_.Reset();
         if (IsWindow(viewport_)) DestroyWindow(viewport_);
         DeleteObject(font_);
     }
@@ -275,7 +270,6 @@ namespace tenhou {
         certificate_scale_ = canvas_width == 1024 ? 1.f : 1.4f;
         certificate_width_ = static_cast<int>(580 * certificate_scale_);
         certificate_height_ = static_cast<int>(470 * certificate_scale_);
-        certificate_image_.reset();
         RECT client{};
         GetClientRect(viewport_, &client);
         Resize(client.right, client.bottom);
@@ -317,15 +311,13 @@ namespace tenhou {
             Tick();
             SetTimer(panel_, kClockTimer, 1000, nullptr);
             if (!certificate_body_.empty()) SetCertificationVisible(true);
-            else SetFocus(buttons_.at(kOuter + outer_));
+            else SetFocus(buttons_.at(kOuter + static_cast<unsigned>(vm_.outer_tab())));
         } else {
             SetCertificationVisible(false);
             KillTimer(panel_, kClockTimer);
             KillTimer(panel_, kMoveTimer);
             ClearRules();
-            state_.Cancel();
-            state_.DeclineMove();
-            move_declined_ = false;
+            vm_.ResetTransientState();
             ShowWindow(viewport_, SW_HIDE);
         }
     }
@@ -335,7 +327,7 @@ namespace tenhou {
             if (key == VK_RETURN || key == VK_SPACE) ConfirmCertification();
             return true;
         }
-        if (!visible_ || key != VK_ESCAPE || !state_.reservations() || !IsChild(panel_, GetFocus())) return false;
+        if (!visible_ || key != VK_ESCAPE || !vm_.lobby().reservations() || !IsChild(panel_, GetFocus())) return false;
         Command(kCancel);
         return true;
     }
@@ -345,17 +337,10 @@ namespace tenhou {
             SetCertificationVisible(false);
             certificate_receipt_ = snapshot.certification_receipt;
             certificate_body_ = Utf8ToWide(snapshot.certification);
-            certificate_image_.reset();
             if (visible_ && !certificate_body_.empty()) SetCertificationVisible(true);
         }
         if (!snapshot.origin_lobby) return;
-        official_ = snapshot.official;
-        service_ready_ = !snapshot.recovering &&
-                         (snapshot.phase == LobbyPhase::Lobby || snapshot.phase == LobbyPhase::Matching);
-        const bool moved = state_.room() != snapshot.origin_lobby->room();
-        state_ = *snapshot.origin_lobby;
-        service_pending_ = snapshot.origin_pending;
-        service_error_ = snapshot.origin_error;
+        const bool moved = vm_.SyncServiceSnapshot(snapshot);
         service_clock_ = snapshot.origin_clock;
         service_clock_at_ = snapshot.origin_clock_at;
         if (moved) RoomChanged();
@@ -363,9 +348,12 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::Refresh() {
+        const auto &state = vm_.lobby();
+        const auto &timing = vm_.timing();
+        const unsigned outer = static_cast<unsigned>(vm_.outer_tab());
         const HWND old_focus = GetFocus();
-        const bool pending = state_.pending().has_value() || !service_pending_.empty() || (submit_ && !service_ready_);
-        const bool busy = pending || state_.reservations() != 0;
+        const bool pending = vm_.IsPending();
+        const bool busy = vm_.IsBusy();
         const auto control = [&](const unsigned id, const bool show, const bool enable) {
             const HWND button = buttons_.at(id);
             if ((IsWindowEnabled(button) != FALSE) != enable) EnableWindow(button, enable);
@@ -373,83 +361,84 @@ namespace tenhou {
                 ShowWindow(button, show ? SW_SHOWNA : SW_HIDE);
         };
         for (unsigned i = 0; i < std::size(kTabs); ++i) {
-            const bool show = (i != 1 || state_.ranked()) && (i != 5 || (state_.ranked() && toutenkou_));
+            const bool show = (i != 1 || state.ranked()) && (i != 5 || (state.ranked() && toutenkou_));
             control(kOuter + i, show, true);
         }
-        for (unsigned i = 0; i < std::size(kTiers); ++i) control(kTier + i, state_.ranked() && outer_ == 0, true);
+        for (unsigned i = 0; i < std::size(kTiers); ++i) control(kTier + i, state.ranked() && outer == 0, true);
         for (unsigned i = 0; i < kRankedSlots; ++i) {
-            const auto slot = state_.Candidate(tier_, i);
-            const bool normal = outer_ == 0 && slot.visible;
-            const bool parlor = outer_ == 1 && i < kParlorSlots;
-            const bool toutenkou = outer_ == 5 && i == 0;
+            const auto slot = state.Candidate(vm_.tier(), i);
+            const bool normal = outer == 0 && slot.visible;
+            const bool parlor = outer == 1 && i < kParlorSlots;
+            const bool toutenkou = outer == 5 && i == 0;
             control(kQueue + i, normal || parlor || toutenkou,
-                    (normal && !pending && !slot.reserved) || (official_ && toutenkou));
-            if (timing_.hovered() == static_cast<int>(i) && (!normal || pending || slot.reserved)) Hover(-1);
+                    (normal && !pending && !slot.reserved) || (vm_.official() && toutenkou));
+            if (timing.hovered() == static_cast<int>(i) && (!normal || pending || slot.reserved)) Hover(-1);
         }
-        const auto contest_action = state_.ContestAction(seconds_);
-        const bool contest_page = state_.contest() && outer_ == 0;
+        const auto contest_action = state.ContestAction(seconds_);
+        const bool contest_page = state.contest() && outer == 0;
         control(kContestRegister, contest_page && contest_action == ContestStatus::Register, !pending);
         control(kContestReserve, contest_page && (contest_action == ContestStatus::Open ||
                 contest_action == ContestStatus::Reserved), !pending && contest_action == ContestStatus::Open);
         control(kMenu, true, !busy);
         control(kPractice, true, !busy);
-        control(kCancel, true, state_.reservations() != 0 && !pending);
-        control(kLifetime, timing_.rule_slot() < 0, true);
-        control(kMonthly, timing_.rule_slot() < 0, true);
-        control(kProfileExport, timing_.rule_slot() < 0, true);
+        control(kCancel, true, state.reservations() != 0 && !pending);
+        control(kLifetime, timing.rule_slot() < 0, true);
+        control(kMonthly, timing.rule_slot() < 0, true);
+        control(kProfileExport, timing.rule_slot() < 0, true);
         if (IsChild(panel_, old_focus) && (!IsWindowVisible(old_focus) || !IsWindowEnabled(old_focus))) {
             const auto preferred = contest_page && contest_action == ContestStatus::Open && !pending ? kContestReserve :
-                state_.reservations() && !pending ? kCancel : kOuter + outer_;
+                state.reservations() && !pending ? kCancel : kOuter + outer;
             SetFocus(buttons_.at(preferred));
         }
         RedrawWindow(panel_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     }
 
     void OfflineLobbyView::RequestMove(const std::string &room) {
-        if (submit_) { submit_("change", room); return; }
-        if (!state_.RequestMove(room)) return;
-        move_declined_ = false;
+        const auto cmd = vm_.RequestMove(room, MonotonicMs());
+        if (cmd && submit_) { submit_(cmd->kind, cmd->argument); return; }
+        if (!vm_.lobby().pending()) return;
         ClearRules();
-        timing_.BeginMove(MonotonicMs());
         SetTimer(panel_, kMoveTimer, OfflineLobbyTiming::kMoveDelay, nullptr);
         Refresh();
     }
 
     void OfflineLobbyView::CompleteMove() {
-        if (!state_.pending() || !timing_.MoveReady(MonotonicMs())) return;
+        auto &state = vm_.lobby();
+        const auto now = MonotonicMs();
+        if (!state.pending() || !vm_.timing().MoveReady(now)) return;
         KillTimer(panel_, kMoveTimer);
-        const auto room = *state_.pending();
+        const auto room = *state.pending();
         if (room.front() == 'C') {
             const auto event = std::find(std::begin(kEventLobbies), std::end(kEventLobbies), room);
             if (event == std::end(kEventLobbies)) {
-                state_.DeclineMove();
-                move_declined_ = true;
+                vm_.DeclineOfflineMove();
                 Refresh();
                 return;
             }
             const auto index = static_cast<unsigned>(event - std::begin(kEventLobbies));
-            if (!state_.Contest(room)) {
-                auto contest = FixtureContest(index, MonotonicMs() / 1000);
+            if (!state.Contest(room)) {
+                auto contest = FixtureContest(index, now / 1000);
                 contest.title = std::string(kTextLabels[static_cast<std::size_t>(kEvents[index])].label);
-                state_.SetContest(room, std::move(contest));
+                state.SetContest(room, std::move(contest));
             }
         }
-        if (!state_.ConfirmMove(room)) return;
+        if (!vm_.CompleteOfflineMove(now)) return;
         RoomChanged();
     }
 
     void OfflineLobbyView::RoomChanged() {
-        const auto &room = state_.room();
+        const auto &state = vm_.lobby();
+        const auto &room = state.room();
         ClearRules();
         history_.erase(std::remove(history_.begin(), history_.end(), room), history_.end());
-        if (!state_.ranked() && !state_.contest() && room != kBroadcastLobby) history_.insert(history_.begin(), room);
+        if (!state.ranked() && !state.contest() && room != kBroadcastLobby) history_.insert(history_.begin(), room);
         if (history_.size() > 8) history_.pop_back();
-        outer_ = 0;
-        tier_ = RankedTier::General;
-        SetWindowTextW(buttons_.at(kOuter), Text(state_.ranked() ? Label::lobby_ranked : Label::lobby_match));
+        vm_.SelectOuterTab(0);
+        vm_.SelectTier(RankedTier::General);
+        SetWindowTextW(buttons_.at(kOuter), Text(state.ranked() ? Label::lobby_ranked : Label::lobby_match));
         int x = 30;
         for (unsigned i = 0; i < std::size(kTabs); ++i) {
-            if (!state_.ranked() && i == 1) continue;
+            if (!state.ranked() && i == 1) continue;
             SetWindowPos(buttons_.at(kOuter + i), nullptr, x, 98, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             x += kTabWidths[i];
         }
@@ -462,15 +451,16 @@ namespace tenhou {
         if (submit_) seconds_ = service_clock_at_ ? service_clock_ + (MonotonicMs() - service_clock_at_) / 1000 : 0;
         else {
             seconds_ = MonotonicMs() / 1000;
-            state_.SetCounts(state_.room(), FixtureCounts(state_.room(), seconds_));
+            auto &state = vm_.lobby();
+            state.SetCounts(state.room(), FixtureCounts(state.room(), seconds_));
         }
         Refresh();
     }
 
     void OfflineLobbyView::Hover(const int slot) {
-        if (timing_.hovered() == slot) return;
+        if (vm_.timing().hovered() == slot) return;
         KillTimer(panel_, kRulesTimer);
-        switch (timing_.Hover(slot, MonotonicMs())) {
+        switch (vm_.timing().Hover(slot, MonotonicMs())) {
             case OfflineLobbyTiming::HoverEffect::Schedule:
                 SetTimer(panel_, kRulesTimer, OfflineLobbyTiming::kRulesDelay, nullptr);
                 break;
@@ -484,7 +474,7 @@ namespace tenhou {
 
     void OfflineLobbyView::ClearRules() {
         KillTimer(panel_, kRulesTimer);
-        timing_.ClearRules();
+        vm_.timing().ClearRules();
     }
 
     void OfflineLobbyView::Command(const unsigned id) {
@@ -492,16 +482,20 @@ namespace tenhou {
         if (found == buttons_.end() || !IsWindowEnabled(found->second) || !IsWindowVisible(found->second)) return;
         if (id >= kOuter && id < kOuter + std::size(kTabs)) {
             ClearRules();
-            outer_ = id - kOuter;
+            vm_.SelectOuterTab(static_cast<int>(id - kOuter));
         } else if (id >= kTier && id < kTier + std::size(kTiers)) {
             ClearRules();
-            tier_ = static_cast<RankedTier>(id - kTier);
-            SetMonthlyProfile(RankedMonthlyProfile(monthly_, tier_));
+            const auto selected_tier = static_cast<RankedTier>(id - kTier);
+            vm_.SelectTier(selected_tier);
+            SetMonthlyProfile(RankedMonthlyProfile(vm_.monthly_profile(), selected_tier));
         } else if (id >= kQueue && id < kQueue + kRankedSlots) {
-            if (outer_ == 0) {
-                const auto type = state_.Candidate(tier_, id - kQueue).type;
-                if (submit_) submit_("join", std::to_string(type));
-                else if (state_.Reserve(tier_, id - kQueue))
+            if (vm_.outer_tab() == 0) {
+                const unsigned slot = id - kQueue;
+                const auto before = vm_.lobby().reservations();
+                const auto type = vm_.lobby().Candidate(vm_.tier(), slot).type;
+                const auto cmd = vm_.ToggleReservation(slot);
+                if (cmd && submit_) submit_(cmd->kind, cmd->argument);
+                else if (!submit_ && vm_.lobby().reservations() > before)
                     log_("OFFLINE LOBBY reserved type=" + std::to_string(type));
             }
         } else {
@@ -510,18 +504,25 @@ namespace tenhou {
                 case kMenu: ShowMenu(); break;
                 case kPractice: ShowPractice(); break;
                 case kCancel:
-                    if (submit_) submit_("cancel", {});
-                    else state_.Cancel();
+                    if (const auto cmd = vm_.CancelAllReservations(); cmd && submit_)
+                        submit_(cmd->kind, cmd->argument);
                     break;
-                case kContestRegister:
-                    if (submit_) submit_("register", {});
-                    else if (state_.RegisterContest(now)) log_("OFFLINE LOBBY fixture registration");
+                case kContestRegister: {
+                    const auto before = vm_.lobby().ContestAction(now);
+                    const auto cmd = vm_.ContestPrimaryAction(now);
+                    if (cmd && submit_) submit_(cmd->kind, cmd->argument);
+                    else if (!submit_ && vm_.lobby().ContestAction(now) != before)
+                        log_("OFFLINE LOBBY fixture registration");
                     break;
-                case kContestReserve:
-                    if (submit_) {
-                        if (const auto *contest = state_.Contest()) submit_("join", std::to_string(contest->rule));
-                    } else if (state_.ReserveContest(now)) log_("OFFLINE LOBBY fixture contest reservation");
+                }
+                case kContestReserve: {
+                    const auto before = vm_.lobby().reservations();
+                    const auto cmd = vm_.ContestPrimaryAction(now);
+                    if (cmd && submit_) submit_(cmd->kind, cmd->argument);
+                    else if (!submit_ && vm_.lobby().reservations() > before)
+                        log_("OFFLINE LOBBY fixture contest reservation");
                     break;
+                }
                 case kLifetime: ChooseProfile(false); break;
                 case kMonthly: ChooseProfile(true); break;
                 case kProfileExport: ShowProfileExportMenu(); break;
@@ -531,18 +532,19 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::ShowMenu() {
+        const auto &state = vm_.lobby();
         constexpr UINT ranked = 101, event = 102, broadcast = 105, number = 106, replay = 107,
             minimize = 108, settings = 109, logout = 110;
         const auto menu = CreatePopupMenu(), rooms = CreatePopupMenu(), display = CreatePopupMenu();
-        MenuItem(rooms, ranked, Label::lobby_title, state_.ranked() ? MF_CHECKED : 0);
+        MenuItem(rooms, ranked, Label::lobby_title, state.ranked() ? MF_CHECKED : 0);
         for (unsigned i = 0; i < std::size(kEvents); ++i)
-            MenuItem(rooms, event + i, kEvents[i], state_.room() == kEventLobbies[i] ? MF_CHECKED : 0);
-        MenuItem(rooms, broadcast, Label::lobby_broadcast, state_.room() == kBroadcastLobby ? MF_CHECKED : 0);
+            MenuItem(rooms, event + i, kEvents[i], state.room() == kEventLobbies[i] ? MF_CHECKED : 0);
+        MenuItem(rooms, broadcast, Label::lobby_broadcast, state.room() == kBroadcastLobby ? MF_CHECKED : 0);
         if (!history_.empty()) AppendMenuW(rooms, MF_SEPARATOR, 0, nullptr);
         // Keep menu commands bound to the list the popup actually displayed.
         const auto history = history_;
         for (unsigned i = 0; i < history.size(); ++i)
-            AppendMenuW(rooms, MF_STRING | (state_.room() == history[i] ? MF_CHECKED : 0),
+            AppendMenuW(rooms, MF_STRING | (state.room() == history[i] ? MF_CHECKED : 0),
                         kHistory + i, Utf8ToWide(history[i]).c_str());
         AppendMenuW(rooms, MF_SEPARATOR, 0, nullptr);
         MenuItem(rooms, 0, Label::lobby_edit_history, MF_GRAYED);
@@ -581,16 +583,16 @@ namespace tenhou {
         for (auto label: {Label::lobby_practice_riichi_fast, Label::lobby_practice_riichi, Label::lobby_practice_riichi_three})
             MenuItem(menu, 0, label, MF_GRAYED);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        const UINT parlor_state = official_ && submit_ && state_.ranked() ? MF_ENABLED : MF_GRAYED;
+        const UINT parlor_state = vm_.official() && submit_ && vm_.lobby().ranked() ? MF_ENABLED : MF_GRAYED;
         MenuItem(menu, 1024, Label::lobby_practice_parlor_0, parlor_state);
         MenuItem(menu, 0, Label::lobby_practice_parlor_2, MF_GRAYED);
         MenuItem(menu, 1552, Label::lobby_practice_parlor_three, parlor_state);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        MenuItem(menu, 1, Label::lobby_practice_toutenkou, official_ ? MF_ENABLED : MF_GRAYED);
+        MenuItem(menu, 1, Label::lobby_practice_toutenkou, vm_.official() ? MF_ENABLED : MF_GRAYED);
         const UINT pick = Popup(menu, buttons_.at(kPractice), panel_);
         if (pick) log_("SERVICE LOBBY practice pick=" + std::to_string(pick) +
-                       " ready=" + std::to_string(service_ready_));
-        if ((pick == 1024 || pick == 1552) && official_ && submit_)
+                       " ready=" + std::to_string(vm_.service_ready()));
+        if ((pick == 1024 || pick == 1552) && vm_.official() && submit_)
             submit_("join", std::to_string(pick));
     }
 
@@ -612,7 +614,7 @@ namespace tenhou {
         std::snprintf(timestamp, std::size(timestamp), "%04u/%02u/%02u %02u:%02u:%02u",
                       now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
         const auto text = Utf8ToWide(FormatProfileClipboardText(
-            state_.profile, private_lifetime_, lifetime_, monthly_, official_, timestamp));
+            vm_.lobby().profile, private_lifetime_, vm_.lifetime_profile(), vm_.monthly_profile(), vm_.official(), timestamp));
         if (!OpenClipboard(panel_)) return;
         EmptyClipboard();
         const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -671,10 +673,12 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::ChooseProfile(const bool monthly) {
+        const unsigned lifetime = vm_.lifetime_profile();
+        const unsigned current_monthly = vm_.monthly_profile();
         constexpr UINT help = 3000;
         const auto menu = CreatePopupMenu();
         const auto append = [&](const HMENU target, const unsigned type, const std::string_view label) {
-            const bool selected = type == (monthly ? monthly_ : lifetime_);
+            const bool selected = type == (monthly ? current_monthly : lifetime);
             AppendMenuW(target, MF_STRING | (selected ? MF_CHECKED : 0), type, Utf8ToWide(label).c_str());
         };
         const auto separator = [](const HMENU target) { AppendMenuW(target, MF_SEPARATOR, 0, nullptr); };
@@ -693,14 +697,14 @@ namespace tenhou {
                     append(ranked, type, RankedMonthlyLabel(type));
                 }
                 submenu(ranked, std::wstring(Text(Label::lobby_ranked)) + L" " + Text(kTiers[tier]),
-                        RankedMonthlyProfile(monthly_, ranked_tier) == monthly_);
+                        RankedMonthlyProfile(current_monthly, ranked_tier) == current_monthly);
             }
             separator(menu);
             for (unsigned i = 0; i < kAmberMonthlyProfiles.size(); ++i) {
                 if (i == 3 || i == 6) separator(amber);
                 append(amber, kAmberMonthlyProfiles[i], AmberProfileLabel(i));
             }
-            submenu(amber, Text(Label::lobby_amber), (monthly_ & 0x600) != 0);
+            submenu(amber, Text(Label::lobby_amber), (current_monthly & 0x600) != 0);
             separator(menu);
             MenuItem(menu, help, Label::lobby_public_rankings);
         } else {
@@ -713,7 +717,7 @@ namespace tenhou {
                 if (i == 0 || i == 3 || i == 6) separator(amber);
                 append(amber, kAmberLifetimeProfiles[i], AmberProfileLabel(i));
             }
-            submenu(amber, Text(Label::lobby_amber), lifetime_ >= 600);
+            submenu(amber, Text(Label::lobby_amber), lifetime >= 600);
             separator(menu);
             append(menu, kPrivateFourProfile, LifetimeProfileLabel(kPrivateFourProfile));
             append(menu, kPrivateThreeProfile, LifetimeProfileLabel(kPrivateThreeProfile));
@@ -736,7 +740,7 @@ namespace tenhou {
         } else if (monthly && ValidMonthlyProfile(choice)) {
             SetMonthlyProfile(choice);
         } else if (!monthly && choice) {
-            lifetime_ = choice;
+            vm_.SetLifetimeProfile(choice);
             SetWindowTextW(button, Utf8ToWide(LifetimeProfileCaption(choice)).c_str());
             WritePreferenceInt(config_, "REBUILD", "ProfileLifetime", static_cast<int>(choice));
         }
@@ -744,33 +748,31 @@ namespace tenhou {
 
     void OfflineLobbyView::LoadProfilePreferences() {
         const auto saved_lifetime = static_cast<unsigned>(
-            PreferenceInt(config_, "REBUILD", "ProfileLifetime", static_cast<int>(lifetime_)));
-        if (!LifetimeProfileLabel(saved_lifetime).empty()) lifetime_ = saved_lifetime;
+            PreferenceInt(config_, "REBUILD", "ProfileLifetime", static_cast<int>(vm_.lifetime_profile())));
+        if (!LifetimeProfileLabel(saved_lifetime).empty()) vm_.SetLifetimeProfile(saved_lifetime);
         const auto saved_monthly = static_cast<unsigned>(
-            PreferenceInt(config_, "REBUILD", "ProfileMonthly", static_cast<int>(monthly_)));
-        if (ValidMonthlyProfile(saved_monthly)) monthly_ = saved_monthly;
-        SetWindowTextW(buttons_.at(kLifetime), Utf8ToWide(LifetimeProfileCaption(lifetime_)).c_str());
-        SetWindowTextW(buttons_.at(kMonthly), Utf8ToWide(MonthlyProfileCaption(monthly_)).c_str());
+            PreferenceInt(config_, "REBUILD", "ProfileMonthly", static_cast<int>(vm_.monthly_profile())));
+        vm_.SetMonthlyProfile(saved_monthly);
+        SetWindowTextW(buttons_.at(kLifetime), Utf8ToWide(LifetimeProfileCaption(vm_.lifetime_profile())).c_str());
+        SetWindowTextW(buttons_.at(kMonthly), Utf8ToWide(MonthlyProfileCaption(vm_.monthly_profile())).c_str());
         for (unsigned i = 0; i < private_lifetime_.size(); ++i)
             private_lifetime_[i] = ReadPrivateLobbyStatistics(PreferenceString(config_, "STATUS", kPrivateProfileKeys[i]));
     }
 
     void OfflineLobbyView::SetMonthlyProfile(const unsigned type) {
-        if (monthly_ != type) {
-            monthly_ = type;
+        if (vm_.SetMonthlyProfile(type)) {
             SetWindowTextW(buttons_.at(kMonthly), Utf8ToWide(MonthlyProfileCaption(type)).c_str());
             WritePreferenceInt(config_, "REBUILD", "ProfileMonthly", static_cast<int>(type));
         }
-        if (official_ && submit_) submit_("monthly-profile", std::to_string(type));
+        if (vm_.official() && submit_) submit_("monthly-profile", std::to_string(type));
     }
 
     void OfflineLobbyView::SetCertificationVisible(const bool show) {
         KillTimer(certificate_, kCertificateTimer);
-        if (timing_.certificate_closing()) {
+        if (vm_.timing().certificate_closing()) {
             certificate_body_.clear();
-            certificate_image_.reset();
         }
-        timing_.ResetCertificate(MonotonicMs());
+        vm_.timing().ResetCertificate(MonotonicMs());
         ShowWindow(certificate_ok_, SW_HIDE);
         EnableWindow(panel_, !show);
         ShowWindow(certificate_, show ? SW_SHOW : SW_HIDE);
@@ -781,7 +783,7 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::ConfirmCertification() {
-        if (!IsWindowVisible(certificate_ok_) || !timing_.CloseCertificate(MonotonicMs())) return;
+        if (!IsWindowVisible(certificate_ok_) || !vm_.timing().CloseCertificate(MonotonicMs())) return;
         ShowWindow(certificate_ok_, SW_HIDE);
         SetTimer(certificate_, kCertificateTimer, OfflineLobbyTiming::kCertificateTick, nullptr);
     }
@@ -794,81 +796,69 @@ namespace tenhou {
         PaintLobby(dc);
         RestoreDC(dc, saved);
 
-        using namespace Gdiplus;
         const int w = certificate_width_, h = certificate_height_;
-        if (!certificate_image_) {
-            auto image = std::make_unique<Bitmap>(w, h, PixelFormat32bppPARGB);
-            Graphics g(image.get());
-            g.Clear(Color(0xdd000000));
-            const auto edge = [&](const ARGB color, const int x, const int y, const int right, const int bottom) {
-                Pen pen(Color(color), 1);
-                g.DrawLine(&pen, x, y, right, bottom);
-            };
-            edge(0xffcccccc, 0, 0, w - 1, 0);
-            edge(0xffaaaaaa, 0, 0, 0, h - 1);
-            edge(0xff888888, w - 1, 0, w - 1, h - 1);
-            edge(0xff666666, 0, h - 1, w - 1, h - 1);
+        const auto [zoom, alpha] = vm_.timing().CertificateFrame(MonotonicMs());
+        const float scale = certificate_scale_;
+        RECT button{};
+        GetClientRect(certificate_ok_, &button);
+        POINT pos{};
+        MapWindowPoints(certificate_ok_, certificate_, &pos, 1);
 
-            const float scale = certificate_scale_;
+        certificate_surface_.PaintDc(dc, {0, 0, w, h}, [&](ID2D1RenderTarget &rt, const int cw, const int ch) {
+            const float cx = cw * 0.5f, cy = ch * 0.5f;
+            rt.SetTransform(D2D1::Matrix3x2F::Scale(zoom, zoom, D2D1::Point2F(cx, cy)));
+            const auto with_alpha = [&](const std::uint32_t argb) {
+                auto c = d2d::Argb(argb);
+                c.a *= alpha;
+                return c;
+            };
+            d2d::FillRect(rt, d2d::RectF(0.0f, 0.0f, static_cast<float>(cw), static_cast<float>(ch)),
+                          with_alpha(0xdd000000u));
+            const float right = static_cast<float>(cw) - 0.5f;
+            const float bottom = static_cast<float>(ch) - 0.5f;
+            d2d::DrawLine(rt, {0.5f, 0.5f}, {right, 0.5f}, with_alpha(0xffccccccu));
+            d2d::DrawLine(rt, {0.5f, 0.5f}, {0.5f, bottom}, with_alpha(0xffaaaaaau));
+            d2d::DrawLine(rt, {right, 0.5f}, {right, bottom}, with_alpha(0xff888888u));
+            d2d::DrawLine(rt, {0.5f, bottom}, {right, bottom}, with_alpha(0xff666666u));
+
             // DisplayArtwork holds the HD lobby pack even with the SD canvas.
-            auto title = artwork_.TextRun(TextKey::title_certification, 580 * .5f * 1.4f, 75 * 1.4f, true);
+            auto title = artwork_.TextRun(TextKey::title_certification, 580 * 0.5f * 1.4f, 75 * 1.4f, true);
             TextRenderContext context;
             context.native_layout_scale = scale / 1.4;
-            artwork_.Text().Draw(g, context, title);
-            FontFamily system(L"SYSTEM");
-            Font font(system.IsAvailable() ? &system : FontFamily::GenericSansSerif(),
-                      scale * (44.f / 3), FontStyleRegular, UnitPixel);
-            RectF extent;
-            g.MeasureString(certificate_body_.c_str(), -1, &font, PointF(), &extent);
-            const float margin = 10 * scale;
-            const float x = std::max(margin, (w - extent.Width) * .5f);
-            const RectF block(x, 180 * scale, w - 2 * x + 1, (470 - 180 - 60) * scale);
-            SolidBrush white(Color(0xffffffff));
-            g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-            g.DrawString(certificate_body_.c_str(), -1, &font, block, nullptr, &white);
-            // The original entrance/exit bitmap includes the child button.
-            RECT button{};
-            GetClientRect(certificate_ok_, &button);
-            Bitmap button_image(button.right, button.bottom, PixelFormat32bppRGB);
-            {
-                Graphics button_graphics(&button_image);
-                HDC button_dc = button_graphics.GetHDC();
-                DRAWITEMSTRUCT item{ODT_BUTTON, IDOK, 0, ODA_DRAWENTIRE, 0, certificate_ok_, button_dc, button};
-                PaintOriginalButton(item, font_, L"确定");
-                button_graphics.ReleaseHDC(button_dc);
+            d2d::DrawTextRun(rt, artwork_.Text(), context, title, alpha);
+
+            const float margin = 10.0f * scale;
+            const auto body_rect = d2d::RectF(margin, 180.0f * scale,
+                                              static_cast<float>(cw) - 2.0f * margin,
+                                              (470.0f - 180.0f - 60.0f) * scale);
+            d2d::DrawTextString(rt, certificate_body_, body_rect, scale * (44.0f / 3.0f), L"System",
+                          with_alpha(0xffffffffu), 1, 0, true, false, true);
+
+            // Simulated child OK button included in the entrance/exit fade.
+            if (button.right > 0 && button.bottom > 0) {
+                const auto btn_rect = d2d::RectF(static_cast<float>(pos.x), static_cast<float>(pos.y),
+                                                 static_cast<float>(button.right), static_cast<float>(button.bottom));
+                d2d::FillVerticalGradient(rt, btn_rect, with_alpha(0xffffffffu), with_alpha(0xffdddddd));
+                d2d::DrawRect(rt, btn_rect, with_alpha(0xff888888u), 1.0f);
+                d2d::DrawTextString(rt, L"确定", btn_rect, 12.0f * scale, L"MS UI Gothic",
+                              with_alpha(0xff222222u), 1, 1, false, false, true);
             }
-            POINT pos{};
-            MapWindowPoints(certificate_ok_, certificate_, &pos, 1);
-            g.DrawImage(&button_image, pos.x, pos.y, button.right, button.bottom);
-            certificate_image_ = std::move(image);
-        }
-        const auto [zoom, alpha] = timing_.CertificateFrame(MonotonicMs());
-        ColorMatrix matrix{};
-        for (int i = 0; i < 5; ++i) matrix.m[i][i] = 1.f;
-        matrix.m[3][3] = alpha;
-        ImageAttributes attributes;
-        attributes.SetColorMatrix(&matrix);
-        Graphics g(dc);
-        RectF dest(w * (1 - zoom) / 2, h * (1 - zoom) / 2, w * zoom, h * zoom);
-        g.DrawImage(certificate_image_.get(), dest, 0.f, 0.f, static_cast<float>(w), static_cast<float>(h),
-                    UnitPixel, &attributes);
+        });
+    }
+
+    void OfflineLobbyView::PaintViewportD2D(ID2D1RenderTarget &rt, const int width, const int height) {
+        rt.Clear(d2d::Rgba(0, 0, 0));
+        if (background_.bgra.empty() || width <= 0 || height <= 0) return;
+        d2d::DrawImage(rt, background_, d2d::RectF(0.0f, 0.0f, static_cast<float>(width),
+                                                   static_cast<float>(height)));
     }
 
     void OfflineLobbyView::PaintViewport(const HDC dc) {
         RECT client{};
         GetClientRect(viewport_, &client);
-        FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-        if (background_.bgra.empty() || client.right <= 0 || client.bottom <= 0) return;
-        if (client.right == background_.width && client.bottom == background_.height) {
-            ImageAt(dc, background_, 0, 0);
-        } else {
-            Gdiplus::Bitmap bmp(background_.width, background_.height, background_.width * 4,
-                                PixelFormat32bppARGB, const_cast<BYTE *>(background_.bgra.data()));
-            Gdiplus::Graphics g(dc);
-            g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-            g.DrawImage(&bmp, Gdiplus::Rect(0, 0, client.right, client.bottom),
-                        0, 0, background_.width, background_.height, Gdiplus::UnitPixel);
-        }
+        viewport_surface_.PaintDc(dc, client, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            PaintViewportD2D(rt, w, h);
+        });
     }
 
     void OfflineLobbyView::Capture(HDC dc) {
@@ -909,91 +899,91 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::PaintPanel(const HDC dc) {
-        const RECT panel{0, 0, kPanelWidth, kPanelHeight};
-        FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
-        Gdiplus::Graphics graphics(dc);
-        artwork_.Sprite(graphics, 592, 0, 0);
+        const auto &state = vm_.lobby();
+        const unsigned outer = static_cast<unsigned>(vm_.outer_tab());
+        panel_surface_.PaintDc(dc, {0, 0, kPanelWidth, kPanelHeight}, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            rt.Clear(d2d::Rgba(255, 255, 255));
+            const auto &frame = artwork_.Get(592);
+            if (!frame.bgra.empty()) {
+                d2d::DrawImage(rt, frame, d2d::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)));
+            }
+        });
         SetBkMode(dc, TRANSPARENT);
         SelectObject(dc, font_);
         std::wstring title = Text(Label::lobby_title);
-        if (state_.contest()) title = state_.Contest() ? Utf8ToWide(state_.Contest()->title) : Text(Label::lobby_contest);
-        else if (state_.room() == kBroadcastLobby) title = Text(Label::lobby_broadcast);
-        else if (!state_.ranked()) title = Text(Label::lobby_private_room);
-        title += L"  " + Utf8ToWide(state_.room());
+        if (state.contest()) title = state.Contest() ? Utf8ToWide(state.Contest()->title) : Text(Label::lobby_contest);
+        else if (state.room() == kBroadcastLobby) title = Text(Label::lobby_broadcast);
+        else if (!state.ranked()) title = Text(Label::lobby_private_room);
+        title += L"  " + Utf8ToWide(state.room());
         Draw(dc, title, {30, 44, 320, 64}, DT_CENTER);
         Line(dc, {50, 67, 300, 68});
         Line(dc, {320, 30, 321, 400});
         Line(dc, {30, 119, 320, 120});
         Line(dc, {30, 349, 320, 350});
-        std::wstring status = official_ ? L"天凤官方" : Text(submit_ ? Label::lobby_service : Label::lobby_offline);
-        if (state_.pending()) status = std::wstring(Text(Label::lobby_switching)) + L"  " + Utf8ToWide(*state_.pending());
-        else if (!service_pending_.empty()) status = Text(Label::lobby_waiting_receipt);
-        else if (!service_error_.empty()) {
-            const std::map<std::string, Label> errors{
-                {"LOBBY_NOT_FOUND", Label::lobby_service_not_found}, {"STALE_LOBBY", Label::lobby_service_stale},
-                {"ACCOUNT_REQUIRED", Label::lobby_service_account}, {"INELIGIBLE", Label::lobby_contest_blocked},
-                {"REGISTER_FIRST", Label::lobby_contest_register}, {"BEFORE_START", Label::lobby_contest_before},
-                {"CLOSED", Label::lobby_contest_closed}, {"DRAINING", Label::lobby_service_draining}
-            };
-            const auto reason = errors.find(service_error_);
-            status = reason == errors.end() ? Utf8ToWide(service_error_) : Text(reason->second);
-        }
-        else if (move_declined_) status = Text(Label::lobby_unknown_contest);
-        else if (!state_.contest()) {
-            const auto &n = state_.counts().totals;
+        std::wstring status = vm_.official() ? L"天凤官方" : Text(submit_ ? Label::lobby_service : Label::lobby_offline);
+        if (state.pending()) status = std::wstring(Text(Label::lobby_switching)) + L"  " + Utf8ToWide(*state.pending());
+        else if (!vm_.service_pending().empty()) status = Text(Label::lobby_waiting_receipt);
+        else if (!vm_.service_error().empty()) status = Utf8ToWide(vm_.ServiceErrorSummary());
+        else if (vm_.move_declined()) status = Text(Label::lobby_unknown_contest);
+        else if (!state.contest()) {
+            const auto &n = state.counts().totals;
             status += L"  " + std::wstring(Text(Label::lobby_connected)) + L" " + std::to_wstring(n[0]);
             status += L"  " + std::wstring(Text(Label::lobby_waiting)) + L" " + std::to_wstring(n[2]);
             if (!submit_) status += L"  " + std::wstring(Text(Label::lobby_final_round)) + L" " + std::to_wstring(n[3]);
         }
         Draw(dc, status, {30, 72, 320, 94}, DT_CENTER, kAccent);
-        if (outer_ <= 1 || outer_ == 5) {
-            if (state_.contest()) PaintContest(dc);
+        if (outer <= 1 || outer == 5) {
+            if (state.contest()) PaintContest(dc);
             else PaintCandidates(dc);
         } else {
             RECT detail{50, 146, 300, 306};
-            const auto text = Text(outer_ == 4 ? Label::lobby_offline_help :
+            const auto text = Text(outer == 4 ? Label::lobby_offline_help :
                 submit_ ? Label::lobby_service_entry : Label::lobby_entry_only);
             SetTextColor(dc, kMuted);
             DrawTextW(dc, text, -1, &detail, DT_WORDBREAK | DT_NOPREFIX);
         }
-        if (state_.reservations()) {
-            const auto count = Text(Label::lobby_reserved_count) + (L" " + std::to_wstring(state_.reservations()));
+        if (state.reservations()) {
+            const auto count = Text(Label::lobby_reserved_count) + (L" " + std::to_wstring(state.reservations()));
             Draw(dc, count, {254, 365, 319, 385}, DT_RIGHT, kAccent);
         }
-        if (timing_.rule_slot() < 0) PaintProfile(dc);
+        if (vm_.timing().rule_slot() < 0) PaintProfile(dc);
         else PaintRules(dc);
     }
 
     void OfflineLobbyView::PaintCandidates(const HDC dc) {
-        if (outer_ == 0) {
-            const bool guest = state_.ranked() && !state_.profile.ranked_allowed;
+        const auto &state = vm_.lobby();
+        const unsigned outer = static_cast<unsigned>(vm_.outer_tab());
+        const auto tier = vm_.tier();
+        if (outer == 0) {
+            const bool guest = state.ranked() && !state.profile.ranked_allowed;
             const auto requirement = guest ? Label::lobby_service_account :
-                state_.ranked() ? kRequirements[static_cast<unsigned>(tier_)] : Label::lobby_all_players;
-            Draw(dc, Text(requirement), {state_.ranked() && !guest ? 187L : 50L, 124, 311, 145}, DT_RIGHT, kMuted);
+                state.ranked() ? kRequirements[static_cast<unsigned>(tier)] : Label::lobby_all_players;
+            Draw(dc, Text(requirement), {state.ranked() && !guest ? 187L : 50L, 124, 311, 145}, DT_RIGHT, kMuted);
             Line(dc, {40, 145, 310, 146});
         }
-        if (outer_ != 5) {
+        if (outer != 5) {
             Draw(dc, Text(Label::lobby_east), {125, 149, 175, 168}, DT_CENTER);
             Draw(dc, Text(Label::lobby_south), {215, 149, 265, 168}, DT_CENTER);
         }
-        const unsigned slots = outer_ == 0 ? kRankedSlots : outer_ == 1 ? kParlorSlots : 1u;
+        const unsigned slots = outer == 0 ? kRankedSlots : outer == 1 ? kParlorSlots : 1u;
         for (unsigned i = 0; i < slots; ++i) {
             const auto bounds = QueueBounds(i);
-            const auto candidate = state_.Candidate(tier_, i);
-            const auto label = outer_ == 0 ? kRows[i / 2] :
-                               outer_ == 1 ? kParlorRows[i / 2] : Label::lobby_three_six_red;
+            const auto candidate = state.Candidate(tier, i);
+            const auto label = outer == 0 ? kRows[i / 2] :
+                               outer == 1 ? kParlorRows[i / 2] : Label::lobby_three_six_red;
             if (!(i % 2)) Draw(dc, Text(label), {49, bounds.top, 126, bounds.bottom});
-            const auto index = outer_ == 0 ? candidate.count_slot : outer_ == 1 ? 96 + i : 112;
-            const auto &counts = state_.counts();
+            const auto index = outer == 0 ? candidate.count_slot : outer == 1 ? 96 + i : 112;
+            const auto &counts = state.counts();
             const auto number = std::to_wstring(counts.waiting[index]) + L":" + std::to_wstring(counts.playing[index]);
             Draw(dc, number, {bounds.right + 4, bounds.top, bounds.right + 47, bounds.bottom}, DT_LEFT,
-                 outer_ == 0 && candidate.visible ? kInk : kMuted);
+                 outer == 0 && candidate.visible ? kInk : kMuted);
         }
     }
 
     void OfflineLobbyView::PaintContest(const HDC dc) const
     {
-        const auto *contest = state_.Contest();
+        const auto &state = vm_.lobby();
+        const auto *contest = state.Contest();
         if (!contest) {
             Draw(dc, Text(Label::lobby_contest_loading), {50, 158, 308, 180}, DT_CENTER, kMuted);
             return;
@@ -1009,7 +999,7 @@ namespace tenhou {
         constexpr Label status[]{Label::lobby_contest_loading, Label::lobby_contest_blocked, Label::lobby_contest_register,
             Label::lobby_contest_unregistered, Label::lobby_contest_before, Label::lobby_contest_open,
             Label::lobby_contest_closed, Label::lobby_contest_reserved};
-        const auto action = state_.ContestAction(seconds_);
+        const auto action = state.ContestAction(seconds_);
         const auto text = std::wstring(Text(status[static_cast<unsigned>(action)]));
         std::wstring countdown;
         if (action == ContestStatus::BeforeStart) countdown = L"  " + std::to_wstring(contest->start - seconds_) +
@@ -1024,7 +1014,10 @@ namespace tenhou {
 
     void OfflineLobbyView::PaintProfile(HDC dc) const
     {
-        const auto &profile = state_.profile;
+        const auto &profile = vm_.lobby().profile;
+        const unsigned lifetime = vm_.lifetime_profile();
+        const unsigned monthly = vm_.monthly_profile();
+        const bool official = vm_.official();
         SIZE unit{};
         GetTextExtentPoint32W(dc, L"a", 1, &unit);
         const int cy = std::max<int>(12, unit.cy);
@@ -1038,20 +1031,20 @@ namespace tenhou {
         DrawTextW(dc, header_block.c_str(), static_cast<int>(header_block.size()), &header_rect,
                   DT_CENTER | DT_NOPREFIX);
 
-        const bool ranked = lifetime_ == kRankedFourProfile || lifetime_ == kRankedThreeProfile;
-        const bool private_room = lifetime_ == kPrivateFourProfile || lifetime_ == kPrivateThreeProfile;
-        const bool three = lifetime_ == kRankedThreeProfile || lifetime_ == kPrivateThreeProfile ||
-                           lifetime_ == kAmberLifetimeProfiles[6] || lifetime_ == kAmberLifetimeProfiles[7];
-        const auto amber_it = std::find(kAmberLifetimeProfiles.begin(), kAmberLifetimeProfiles.end(), lifetime_);
+        const bool ranked = lifetime == kRankedFourProfile || lifetime == kRankedThreeProfile;
+        const bool private_room = lifetime == kPrivateFourProfile || lifetime == kPrivateThreeProfile;
+        const bool three = lifetime == kRankedThreeProfile || lifetime == kPrivateThreeProfile ||
+                           lifetime == kAmberLifetimeProfiles[6] || lifetime == kAmberLifetimeProfiles[7];
+        const auto amber_it = std::find(kAmberLifetimeProfiles.begin(), kAmberLifetimeProfiles.end(), lifetime);
         const bool amber_chips = amber_it != kAmberLifetimeProfiles.end() &&
-                                 (lifetime_ % 10 != 1); // *02, *03, *12, *13, *23, *33 have chip bit 0x200.
+                                 (lifetime % 10 != 1); // *02, *03, *12, *13, *23, *33 have chip bit 0x200.
 
         const LobbyStatistics empty{};
-        const auto extra = profile.other_lifetime.find(lifetime_);
+        const auto extra = profile.other_lifetime.find(lifetime);
         const auto &all = ranked ? profile.lifetime[three] : private_room ? private_lifetime_[three] :
                           extra != profile.other_lifetime.end() ? extra->second : empty;
 
-        if (lifetime_ == kAmberRatingProfile || lifetime_ == kAmberGProfile) {
+        if (lifetime == kAmberRatingProfile || lifetime == kAmberGProfile) {
             // Exact 0042c395..0042c810: 8-row Amber summary table.
             int y = 84;
             for (unsigned i = 0; i < kAmberLifetimeProfiles.size(); ++i) {
@@ -1059,9 +1052,9 @@ namespace tenhou {
                 std::wstring value = L"-";
                 if (it != profile.other_lifetime.end()) {
                     const auto &stats = it->second;
-                    if (lifetime_ == kAmberRatingProfile && stats.rating)
+                    if (lifetime == kAmberRatingProfile && stats.rating)
                         value = L"R" + std::to_wstring(stats.rating);
-                    if (lifetime_ == kAmberGProfile && stats.average_g_hundredths)
+                    if (lifetime == kAmberGProfile && stats.average_g_hundredths)
                         value = L"G" + Decimal(*stats.average_g_hundredths, 2);
                 }
                 RECT left_r{335, y, 485, y + cy};
@@ -1080,7 +1073,7 @@ namespace tenhou {
                 if (profile.ranked_allowed) {
                     const auto &rank = three ? profile.three : profile.four;
                     if (rank.rating > 0 || all.games > 0 || all.points != 0 || rank.code > 0) {
-                        const auto target = official_ && !all.next_points ? std::wstring{} : L"/" + std::to_wstring(all.next_points);
+                        const auto target = official && !all.next_points ? std::wstring{} : L"/" + std::to_wstring(all.next_points);
                         summary = Utf8ToWide(RankGradeName(rank.code)) + L" " + std::to_wstring(all.points) + target +
                                   L"pt R" + std::to_wstring(rank.rating);
                     } else {
@@ -1104,7 +1097,7 @@ namespace tenhou {
             // Exact 0042c139..0042c2be: 14 lifetime items in 3 columns with 10px gaps.
             // Col 0: x=335 w=57 (335..392), Col 1: x=402 w=81 (402..483), Col 2: x=493 w=62 (493..555).
             const bool have_games = all.games > 0;
-            const bool have_game_rates = have_games && (!submit_ || official_ || private_room);
+            const bool have_game_rates = have_games && (!submit_ || official || private_room);
             const bool have_hand_rates = all.hands > 0 || (!submit_ && have_games);
             const int raw_places_sum = std::accumulate(all.place_counts.begin(), all.place_counts.end(), 0);
             const bool use_raw_places = have_games && raw_places_sum == all.games;
@@ -1140,7 +1133,7 @@ namespace tenhou {
                 {Label::lobby_place_3, have_games ? Utf8ToWide(FormatRate(place_rate(2), 3)) : L"-", false},
                 {Label::lobby_place_4, !three && have_games ? Utf8ToWide(FormatRate(place_rate(3), 3)) : L"-", three},
                 {Label::lobby_bust, have_game_rates ? Utf8ToWide(FormatRate(bust_rate, 3)) : L"-", false},
-                {Label::lobby_games, have_games || (submit_ && !official_ && ranked) ? std::to_wstring(all.games) : L"-", false},
+                {Label::lobby_games, have_games || (submit_ && !official && ranked) ? std::to_wstring(all.games) : L"-", false},
                 {Label::lobby_average_score, have_game_rates ? Utf8ToWide(FormatSignedAdaptive(avg_score, 2)) : L"-", false},
                 {Label::lobby_average_place, have_games ? Utf8ToWide(FormatFixedTrunc(avg_place, 2, false, nullptr)) : L"-", false},
                 {Label::lobby_average_income, amber_chips && all.average_income ? Utf8ToWide(FormatSignedAdaptive(*all.average_income, 2)) : L"-", !amber_chips},
@@ -1172,10 +1165,10 @@ namespace tenhou {
         }
 
         // Exact WC_LOBBY_PROF monthly section (0042cd56..0042db30 + FUN_00433e00).
-        const auto month_it = profile.monthly.find(monthly_);
+        const auto month_it = profile.monthly.find(monthly);
         const auto &ms = month_it == profile.monthly.end() ? empty : month_it->second;
-        const bool m_three = (monthly_ & 0x10) != 0;
-        const bool m_amber_chips = (monthly_ & 0x200) != 0;
+        const bool m_three = (monthly & 0x10) != 0;
+        const bool m_amber_chips = (monthly & 0x200) != 0;
         const bool m_games = ms.games > 0;
         const auto &mp = ms.place_counts;
         const int mp_sum = std::accumulate(mp.begin(), mp.end(), 0);
@@ -1225,9 +1218,9 @@ namespace tenhou {
         }
         std::wstring rate_mid;
         const bool has_rate_rank = ms.monthly_ranks.size() >= 9 && ms.monthly_ranks[8] > 0;
-        const int corr_rating = MonthlyCorrespondingRating(profile, monthly_);
+        const int corr_rating = MonthlyCorrespondingRating(profile, monthly);
         if (has_rate_rank && corr_rating > 0) rate_mid = L"R" + std::to_wstring(corr_rating);
-        else if (!official_ && ms.rating > 0) rate_mid = L"R" + std::to_wstring(ms.rating);
+        else if (!official && ms.rating > 0) rate_mid = L"R" + std::to_wstring(ms.rating);
 
         draw_monthly_cell(0, row0_y, 120, 0, nullptr, games_summary, {}, false, false);
         draw_monthly_cell(130, row0_y, 90, 40, nullptr, rank_text(8), rate_mid, false, false);
@@ -1313,8 +1306,9 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::PaintRules(const HDC dc) {
-        const unsigned index = static_cast<unsigned>(timing_.rule_slot());
-        const auto candidate = state_.Candidate(tier_, index);
+        const auto &state = vm_.lobby();
+        const unsigned index = static_cast<unsigned>(vm_.timing().rule_slot());
+        const auto candidate = state.Candidate(vm_.tier(), index);
         const auto type = candidate.type;
         Draw(dc, Text(Label::lobby_rules), {335, 32, 555, 58}, DT_CENTER, kAccent);
         Line(dc, {335, 59, 555, 60});
@@ -1330,7 +1324,7 @@ namespace tenhou {
         }
         if (type & 0x40) Draw(dc, Text((type & 0x1000) ? Label::lobby_light_mode : Label::lobby_fast_mode),
                              {345, y, 545, y + 21});
-        if (state_.ranked()) Draw(dc, Text(kRequirements[static_cast<unsigned>(tier_)]), {345, 245, 545, 266});
+        if (state.ranked()) Draw(dc, Text(kRequirements[static_cast<unsigned>(vm_.tier())]), {345, 245, 545, 266});
     }
 
     void OfflineLobbyView::PaintButton(const DRAWITEMSTRUCT &item) {
@@ -1338,7 +1332,8 @@ namespace tenhou {
         const unsigned id = item.CtlID;
         const bool tab = id >= kOuter && id < kOuter + std::size(kTabs);
         const bool tier = id >= kTier && id < kTier + std::size(kTiers);
-        const bool selected = (tab && id == kOuter + outer_) || (tier && id == kTier + static_cast<unsigned>(tier_));
+        const bool selected = (tab && id == kOuter + static_cast<unsigned>(vm_.outer_tab())) ||
+                              (tier && id == kTier + static_cast<unsigned>(vm_.tier()));
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         const bool profile_btn = id == kLifetime || id == kMonthly || id == kProfileExport;
@@ -1396,12 +1391,12 @@ namespace tenhou {
         const auto id = static_cast<unsigned>(GetDlgCtrlID(window));
         const int slot = static_cast<int>(id) - static_cast<int>(kQueue);
         if (slot >= 0 && slot < static_cast<int>(kRankedSlots)) {
-            if (msg == WM_MOUSEMOVE && self.outer_ == 0 && self.state_.ranked() &&
-                !self.state_.pending() && IsWindowEnabled(window)) {
+            if (msg == WM_MOUSEMOVE && self.vm_.outer_tab() == 0 && self.vm_.lobby().ranked() &&
+                !self.vm_.lobby().pending() && IsWindowEnabled(window)) {
                 TRACKMOUSEEVENT event{sizeof(event), TME_LEAVE, window, 0};
                 TrackMouseEvent(&event);
                 self.Hover(slot);
-            } else if ((msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED) && self.timing_.hovered() == slot)
+            } else if ((msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED) && self.vm_.timing().hovered() == slot)
                 self.Hover(-1);
         }
         if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, ButtonProcedure, subclass);
@@ -1433,10 +1428,10 @@ namespace tenhou {
                         return 0;
                     case WM_TIMER:
                         if (wparam != kCertificateTimer) break;
-                        if (const auto phase = self->timing_.CertificateStatus(MonotonicMs());
+                        if (const auto phase = self->vm_.timing().CertificateStatus(MonotonicMs());
                             phase == OfflineLobbyTiming::CertificatePhase::Finished) {
                             self->SetCertificationVisible(false);
-                            SetFocus(self->buttons_.at(kOuter + self->outer_));
+                            SetFocus(self->buttons_.at(kOuter + static_cast<unsigned>(self->vm_.outer_tab())));
                         } else if (phase == OfflineLobbyTiming::CertificatePhase::Ready) {
                             KillTimer(window, kCertificateTimer);
                             ShowWindow(self->certificate_ok_, SW_SHOW);
@@ -1451,8 +1446,17 @@ namespace tenhou {
             switch (msg) {
                 case WM_ERASEBKGND: return 1;
                 case WM_PAINT:
-                    if (panel) self->panel_buffer_.Paint(window, [&](const HDC dc) { self->PaintPanel(dc); });
-                    else self->viewport_buffer_.Paint(window, [&](const HDC dc) { self->PaintViewport(dc); });
+                    if (panel) {
+                        self->panel_buffer_.Paint(window, [&](const HDC dc) { self->PaintPanel(dc); });
+                    } else if (!self->viewport_surface_.PaintWindow(
+                                   window, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+                                       self->PaintViewportD2D(rt, w, h);
+                                   })) {
+                        PAINTSTRUCT ps{};
+                        const HDC dc = BeginPaint(window, &ps);
+                        self->PaintViewport(dc);
+                        EndPaint(window, &ps);
+                    }
                     return 0;
                 case WM_PRINTCLIENT:
                     if (panel) self->PaintPanel(reinterpret_cast<HDC>(wparam));
@@ -1468,7 +1472,7 @@ namespace tenhou {
                     if (!self->visible_) return 0;
                     if (wparam == kClockTimer) self->Tick();
                     if (wparam == kMoveTimer) self->CompleteMove();
-                    if (wparam == kRulesTimer && self->timing_.AdvanceRules(MonotonicMs())) {
+                    if (wparam == kRulesTimer && self->vm_.timing().AdvanceRules(MonotonicMs())) {
                         KillTimer(window, kRulesTimer);
                         self->Refresh();
                     }

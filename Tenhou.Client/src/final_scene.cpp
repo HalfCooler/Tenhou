@@ -84,8 +84,7 @@ namespace tenhou {
         const auto viewport = Context(width, height, dw, dh);
         for (const auto &command : commands_) {
             if (command.image) throw std::logic_error("Text visitor requires a text-only scene");
-            const auto context = Clipped(viewport, command);
-            if (!Bounds(context, command).IsEmptyArea()) draw(renderer_, context, command.text);
+            if (const auto context = Clipped(viewport, command); !Bounds(context, command).IsEmptyArea()) draw(renderer_, context, command.text);
         }
     }
 

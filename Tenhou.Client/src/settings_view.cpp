@@ -146,18 +146,20 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
         col.cx = 40;
         col.pszText = const_cast<wchar_t *>(L"音量");
         ListView_InsertColumn(list, 2, &col);
+        const SettingsStore store(config_);
+        const int master_volume = store.LoadMusicMasterVolume();
         SendDlgItemMessageW(page, 0x3fa, TBM_SETRANGE, 0, MAKELPARAM(0, 200));
-        SendDlgItemMessageW(page, 0x3fa, TBM_SETPOS, TRUE,
-                            PreferenceInt(config_, "RESOURCE", "BGM_VOL", 100));
+        SendDlgItemMessageW(page, 0x3fa, TBM_SETPOS, TRUE, master_volume);
         SendDlgItemMessageW(page, 0x3f9, TBM_SETRANGE, 0, MAKELPARAM(0, 200));
         MusicList(page);
         for (int id: {0x408, 0x419, 0x416, 0x3f9}) EnableWindow(GetDlgItem(page, id), FALSE);
-        const auto label = std::to_wstring(PreferenceInt(config_, "RESOURCE", "BGM_VOL", 100));
+        const auto label = std::to_wstring(master_volume);
         SetDlgItemTextW(page, 0x428, label.c_str());
     }
 
     void SettingsView::MusicList(HWND page) const
     {
+        const SettingsStore store(config_);
         const wchar_t *names[]{L"人机场大厅", L"C 类大厅", L"东场", L"南场", L"最终局", L"延长局", L"一家立直", L"多家立直", L"最终成绩"};
         const auto list = GetDlgItem(page, 0x40d);
         const int selected = ListView_GetNextItem(list, -1, LVNI_SELECTED);
@@ -169,14 +171,13 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
             item.pszText = const_cast<wchar_t *>(names[i]);
             item.lParam = i + 1;
             ListView_InsertItem(list, &item);
-            const auto raw_file = PreferenceString(config_, "RESOURCE", MusicKeys()[i]);
+            const auto raw_file = store.LoadMusicTrackFile(MusicKeys()[i]);
             std::wstring file;
             if (raw_file.empty() || raw_file == "default") file = L"（标准）";
             else if (raw_file == "none") file = L"无";
             else file = PathFromUtf8(raw_file).filename().wstring();
             ListView_SetItemText(list, i, 1, file.data());
-            auto level = std::to_wstring(
-                PreferenceInt(config_, "RESOURCE", MusicOption(MusicKeys()[i]), 60));
+            auto level = std::to_wstring(store.LoadMusicTrackVolume(MusicKeys()[i]));
             ListView_SetItemText(list, i, 2, level.data());
         }
         if (selected >= 0) ListView_SetItemState(list, selected, LVIS_SELECTED | LVIS_FOCUSED,
@@ -193,8 +194,9 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
         }
         const auto path = MusicPath(resources_, config_, MusicKeys()[row]);
         if (path.empty()) return;
-        audio_.SetVolumePercent(PreferenceInt(config_, "RESOURCE", "BGM_VOL", 100));
-        const auto level = PreferenceInt(config_, "RESOURCE", MusicOption(MusicKeys()[row]), 60);
+        const SettingsStore store(config_);
+        audio_.SetVolumePercent(store.LoadMusicMasterVolume());
+        const auto level = store.LoadMusicTrackVolume(MusicKeys()[row]);
         audio_.Play(0, std::make_shared<SoundClip>(DecodeMusic(ReadFile(path))), true, level * .01);
         SetTimer(page, 101, 25, nullptr);
     }
@@ -235,7 +237,8 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
             else if (chosen == 300 || chosen == 400)
                 value = PathToUtf8(ResourceManager(resources_).Path(chosen == 300 ? AssetId::LobbyMusic : AssetId::LobbyMusicAlternate));
         }
-        WritePreference(config_, "RESOURCE", key, value.empty() ? nullptr : value.c_str());
+        const SettingsStore store(config_);
+        store.SaveMusicTrackFile(key, value.empty() ? std::nullopt : std::optional<std::string_view>(value));
         initializing_ = true;
         MusicList(page);
         initializing_ = false;
@@ -244,15 +247,16 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
     }
 
     void SettingsView::MusicVolume(const HWND page, const int control) {
+        const SettingsStore store(config_);
         const int value = static_cast<int>(SendDlgItemMessageW(page, control, TBM_GETPOS, 0, 0));
         if (control == 0x3fa) {
-            WritePreferenceInt(config_, "RESOURCE", "BGM_VOL", value);
+            store.SaveMusicMasterVolume(value);
             const auto label = std::to_wstring(value);
             SetDlgItemTextW(page, 0x428, label.c_str());
         } else {
             const auto row = ListView_GetNextItem(GetDlgItem(page, 0x40d), -1, LVNI_SELECTED);
             if (row < 0) return;
-            WritePreferenceInt(config_, "RESOURCE", MusicOption(MusicKeys()[row]), value);
+            store.SaveMusicTrackVolume(MusicKeys()[row], value);
             initializing_ = true;
             MusicList(page);
             initializing_ = false;
@@ -262,7 +266,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
     }
 
     void SettingsView::InitReplay(const HWND page) {
-        const auto path = PreferenceString(config_, "LOG", "PATH");
+        const auto path = SettingsStore(config_).LoadReplayDirectory();
         CheckDlgButton(page, 0x420, path.empty() ? BST_UNCHECKED : BST_CHECKED);
         if (!path.empty()) SetDlgItemTextW(page, 0x419, Utf8ToWide(path).c_str());
         else ReplayCommand(page, 0x408);
@@ -271,6 +275,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
 
     void SettingsView::SaveReplaySettings(const HWND page) const
     {
+        const SettingsStore store(config_);
         wchar_t text[32768]{};
         GetDlgItemTextW(page, 0x419, text, 32768);
         if (IsDlgButtonChecked(page, 0x420) == BST_CHECKED) {
@@ -279,8 +284,8 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
             if (path.is_relative()) path = config_.parent_path() / path;
             std::filesystem::create_directories(path);
             if (!std::filesystem::is_directory(path)) throw std::runtime_error("牌谱路径不是文件夹");
-            WritePreference(config_, "LOG", "PATH", PathToUtf8(path).c_str());
-        } else WritePreference(config_, "LOG", "PATH", nullptr);
+            store.SaveReplayDirectory(PathToUtf8(path));
+        } else store.SaveReplayDirectory(std::nullopt);
     }
 
     void SettingsView::ReplayCommand(const HWND page, const int command) {
@@ -391,7 +396,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
 
     void SettingsView::InitOther(const HWND page) const
     {
-        const auto prefs = ClientPreferences::Load(config_);
+        const auto prefs = SettingsStore(config_).LoadPreferences();
         CheckDlgButton(page, 0x420, prefs.hidden_id ? BST_CHECKED : BST_UNCHECKED);
         for (const auto &flag: kPreferenceFlags) CheckDlgButton(page, flag.control,
                                                                 prefs.Checked(flag.control)
@@ -402,11 +407,12 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
     }
 
     void SettingsView::InitSound(const HWND page) {
-        for (const auto *text: {L"标准", L"以效果音替代语音", L"分别指定各席语音"})
-            SendDlgItemMessageW(page, 0x426, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
-        const int previous = PreferenceInt(config_, "REBUILD", "SoundEffectsOnly", 0) ? 1 : 0;
-        const int mode = std::clamp(PreferenceInt(config_, "RESOURCE", "SE_NOVOICE", previous), 0, 2);
-        SendDlgItemMessageW(page, 0x426, CB_SETCURSEL, mode, 0);
+        const SettingsStore store(config_);
+        for (const auto &option: SettingsSoundModes()) {
+            const auto label = Utf8ToWide(option.label);
+            SendDlgItemMessageW(page, 0x426, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        SendDlgItemMessageW(page, 0x426, CB_SETCURSEL, store.LoadSoundMode(), 0);
         const auto list = GetDlgItem(page, 0x40d);
         ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
         LVCOLUMNW column{};
@@ -420,7 +426,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
         SoundList(page);
         SendDlgItemMessageW(page, 0x3fa, TBM_SETRANGE, 0, MAKELPARAM(0, 100));
         SendDlgItemMessageW(page, 0x3fa, TBM_SETTICFREQ, 10, 0);
-        const auto prefs = ClientPreferences::Load(config_);
+        const auto prefs = store.LoadPreferences();
         SendDlgItemMessageW(page, 0x3fa, TBM_SETPOS, TRUE, prefs.se_volume);
         const auto label = std::to_wstring(prefs.se_volume) + (prefs.se_volume == 100 ? L"(标准)" : L"");
         SetDlgItemTextW(page, 0x428, label.c_str());
@@ -429,6 +435,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
 
     void SettingsView::SoundList(const HWND page) const
     {
+        const SettingsStore store(config_);
         const auto list = GetDlgItem(page, 0x40d);
         ListView_DeleteAllItems(list);
         const int mode = static_cast<int>(SendDlgItemMessageW(page, 0x426, CB_GETCURSEL, 0, 0));
@@ -454,7 +461,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
             item.pszText = name.data();
             item.lParam = id;
             ListView_InsertItem(list, &item);
-            const auto raw_path = PreferenceString(config_, "RESOURCE", found->second);
+            const auto raw_path = store.LoadSoundOverride(found->second);
             std::wstring path;
             if (raw_path.empty()) path = L"(标准)";
             else if (AsciiCaseEqual(raw_path, "none")) path = L"无";
@@ -479,7 +486,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
         const unsigned id = SelectedSound(page);
         if (!id) return;
         sounds_.Load(resources_, 1440, config_);
-        audio_.SetVolumePercent(ClientPreferences::Load(config_).se_volume);
+        audio_.SetVolumePercent(SettingsStore(config_).LoadPreferences().se_volume);
         audio_.Play(id, sounds_.Get(id));
         SetTimer(page, 101, 25, nullptr);
     }
@@ -505,7 +512,8 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
             DecodeSound(ReadFile(file)); // Reject unsupported files before altering a working preference.
             path = WideToUtf8(file);
         } else if (command == 0x427) path = "none";
-        WritePreference(config_, "RESOURCE", key, command == 0x408 ? nullptr : path.c_str());
+        SettingsStore(config_).SaveSoundOverride(
+            key, command == 0x408 ? std::nullopt : std::optional<std::string_view>(path));
         // Validation above belongs to the selected file. A different broken
         // override must not prevent repairing this alias one key at a time.
         changed_(PreferenceChange::Sound);
@@ -521,8 +529,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
 
     void SettingsView::Volume(const HWND page) {
         const int volume = static_cast<int>(SendDlgItemMessageW(page, 0x3fa, TBM_GETPOS, 0, 0));
-        if (volume == 100) WritePreference(config_, "RESOURCE", "SE_VOL", nullptr);
-        else WritePreferenceInt(config_, "RESOURCE", "SE_VOL", volume);
+        SettingsStore(config_).SaveSoundVolume(volume);
         audio_.SetVolumePercent(volume);
         changed_(PreferenceChange::Sound);
         const auto label = std::to_wstring(volume) + (volume == 100 ? L"(标准)" : L"");
@@ -533,7 +540,7 @@ LRESULT CALLBACK SettingsView::SheetProcedure(const HWND window, const UINT mess
     }
 
     void SettingsView::InitAppearance(const HWND page, const int id) {
-        appearance_ = ClientPreferences::Load(config_);
+        appearance_ = SettingsStore(config_).LoadPreferences();
         // Native original buttons use their own owner draw handler. Use a standard
         // push button for the same command/menu in the reconstruction.
         const auto preset = GetDlgItem(page, 0x408);
@@ -762,7 +769,7 @@ INT_PTR CALLBACK SettingsView::Procedure(const HWND page, const UINT message, co
                     for (int control: {0x408, 0x419, 0x416, 0x3f9}) EnableWindow(GetDlgItem(page, control), row >= 0);
                     if (row >= 0) {
                         SendDlgItemMessageW(page, 0x3f9, TBM_SETPOS, TRUE,
-                                            PreferenceInt(config_, "RESOURCE", MusicOption(MusicKeys()[row]), 60));
+                                            SettingsStore(config_).LoadMusicTrackVolume(MusicKeys()[row]));
                         KillTimer(page, 100);
                         SetTimer(page, 100, 200, nullptr);
                     }
@@ -872,13 +879,10 @@ INT_PTR CALLBACK SettingsView::Procedure(const HWND page, const UINT message, co
             if (HIWORD(wparam) == BN_CLICKED && control >= 0x420 && control <= 0x428 && control != 0x421 && control !=
                 0x422) {
                 const bool checked = IsDlgButtonChecked(page, control) == BST_CHECKED;
-                auto prefs = ClientPreferences::Load(config_);
+                const SettingsStore store(config_);
                 try {
-                    if (control == 0x420) WritePreference(config_, "STATUS", "HIDDENID", checked ? "1" : nullptr);
-                    else {
-                        prefs.SetChecked(control, checked);
-                        WritePreferenceInt(config_, "STATUS", "FLAGS0", static_cast<int>(prefs.flags));
-                    }
+                    if (control == 0x420) store.SaveHiddenId(checked);
+                    else store.SaveOtherFlag(control, checked);
                 } catch (...) {
                     InitOther(page);
                     throw;
@@ -891,8 +895,8 @@ INT_PTR CALLBACK SettingsView::Procedure(const HWND page, const UINT message, co
             if (message == WM_COMMAND) {
                 const int control = LOWORD(wparam);
                 if (control == 0x426 && HIWORD(wparam) == CBN_SELCHANGE) {
-                    WritePreferenceInt(config_, "RESOURCE", "SE_NOVOICE",
-                                       static_cast<int>(SendDlgItemMessageW(page, control, CB_GETCURSEL, 0, 0)));
+                    SettingsStore(config_).SaveSoundMode(
+                        static_cast<int>(SendDlgItemMessageW(page, control, CB_GETCURSEL, 0, 0)));
                     SoundList(page);
                     changed_(PreferenceChange::Sound);
                     return TRUE;

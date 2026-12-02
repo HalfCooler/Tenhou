@@ -52,7 +52,7 @@ namespace tenhou {
 
             ma_uint64 expected_out = 0;
             ma_data_converter_get_expected_output_frame_count(&converter, in_frames, &expected_out);
-            std::vector<float> out(static_cast<std::size_t>(expected_out + 64) * kMixChannels, 0.f);
+            std::vector out(static_cast<std::size_t>(expected_out + 64) * kMixChannels, 0.f);
 
             ma_uint64 consumed = in_frames;
             ma_uint64 produced = out.size() / kMixChannels;

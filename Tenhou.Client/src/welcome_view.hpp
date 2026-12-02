@@ -1,4 +1,5 @@
 #pragma once
+#include "d2d_canvas.hpp"
 #include "resource_pack.hpp"
 #include "network_client.hpp"
 #include "welcome_view_model.hpp"
@@ -66,6 +67,7 @@ namespace tenhou {
         static LRESULT CALLBACK ButtonProc(HWND, UINT, WPARAM, LPARAM);
 
         void PaintView(HDC dc);
+        void PaintViewD2D(ID2D1RenderTarget &rt, int width, int height);
 
         void PaintPanel(HDC dc);
 
@@ -88,6 +90,7 @@ namespace tenhou {
         mutable WelcomeViewModel vm_;
         std::wstring login_status_;
         std::vector<std::unique_ptr<Control> > controls_;
+        d2d::WindowSurface view_surface_, panel_surface_;
         Image banner_, background_;
         std::string error_;
         std::function<void(Action)> action_;

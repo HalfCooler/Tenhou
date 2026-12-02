@@ -582,7 +582,7 @@ namespace tenhou {
         std::stable_sort(order.begin(), order.end(), [&](const std::size_t a, const std::size_t b) {
             const auto key = [&](const std::size_t index) {
                 const auto &rect = scene.tiles[index].rect;
-                return std::pair<LONG, LONG>{rect.bottom, -std::abs(rect.left + rect.right - scene.width)};
+                return std::pair{rect.bottom, -std::abs(rect.left + rect.right - scene.width)};
             };
             return key(a) < key(b);
         });

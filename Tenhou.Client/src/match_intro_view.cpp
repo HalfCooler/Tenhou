@@ -1,9 +1,8 @@
 #include "match_intro_view.hpp"
 #include "resource_manager.hpp"
 #include "background.hpp"
-#include <objidl.h>
-#include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace tenhou {
@@ -17,18 +16,15 @@ namespace tenhou {
             return out;
         }
 
-        void Text(Gdiplus::Graphics &g, const std::wstring &value, const float x, const float y, const float w, const float h,
-                  const float size, const wchar_t *face, const Gdiplus::Color color = Gdiplus::Color(255, 255, 255, 255)) {
-            Gdiplus::FontFamily family(face);
-            Gdiplus::Font font(family.IsAvailable() ? &family : Gdiplus::FontFamily::GenericSansSerif(), size,
-                               Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::StringFormat format;
-            format.SetAlignment(Gdiplus::StringAlignmentCenter);
-            format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-            format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-            format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-            Gdiplus::SolidBrush brush(color);
-            g.DrawString(value.c_str(), -1, &font, Gdiplus::RectF(x, y, w, h), &format, &brush);
+        void DrawSprite(ID2D1RenderTarget &rt, DisplayArtwork &artwork, const unsigned id,
+                        const float x, const float y, const bool center_x = false, const bool center_y = false) {
+            const auto &im = artwork.Get(id);
+            const auto logical = artwork.LogicalSize(id);
+            const float w = static_cast<float>(logical.width > 0 ? logical.width : im.width);
+            const float h = static_cast<float>(logical.height > 0 ? logical.height : im.height);
+            const float dx = center_x ? x - w * 0.5f : x;
+            const float dy = center_y ? y - h * 0.5f : y;
+            d2d::DrawImage(rt, im, d2d::RectF(dx, dy, w, h));
         }
     }
 
@@ -56,6 +52,7 @@ namespace tenhou {
 
     MatchIntroView::~MatchIntroView() {
         Cancel();
+        d2d_surface_.Reset();
         if (IsWindow(window_)) DestroyWindow(window_);
     }
 
@@ -155,108 +152,116 @@ namespace tenhou {
     }
 
     void MatchIntroView::PaintOk(const HDC dc, const RECT bounds, const bool pressed) {
-        Gdiplus::Graphics g(dc);
-        const int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
-        Gdiplus::LinearGradientBrush fill(Gdiplus::Point(0, 0), Gdiplus::Point(0, h),
-                                          Gdiplus::Color(255, pressed ? 220 : 255, pressed ? 220 : 255,
-                                                         pressed ? 220 : 255), Gdiplus::Color(255, 222, 222, 222));
-        g.FillRectangle(&fill, bounds.left, bounds.top, w, h);
-        Gdiplus::Pen border(Gdiplus::Color(255, 150, 150, 150));
-        g.DrawRectangle(&border, bounds.left, bounds.top, w - 1, h - 1);
-        Text(g, L"OK", static_cast<float>(bounds.left), static_cast<float>(bounds.top), static_cast<float>(w),
-             static_cast<float>(h),
-             h * .57f, L"Segoe UI", Gdiplus::Color(255, 20, 20, 20));
+        d2d_surface_.PaintDc(dc, bounds, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            const auto full = d2d::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h));
+            const std::uint8_t top = pressed ? 220 : 255;
+            d2d::FillVerticalGradient(rt, full, d2d::Rgba(top, top, top), d2d::Rgba(222, 222, 222));
+            d2d::DrawRect(rt, full, d2d::Rgba(150, 150, 150), 1.0f);
+            d2d::DrawTextString(rt, L"OK", full, static_cast<float>(h) * 0.57f, L"Segoe UI",
+                          d2d::Rgba(20, 20, 20), 1, 1, false, false, true);
+        });
     }
 
-    void MatchIntroView::Paint(const HDC dc) {
-        RECT r{};
-        GetClientRect(window_, &r);
-        SetDCBrushColor(dc, RGB(24, 45, 44));
-        FillRect(dc, &r, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    void MatchIntroView::PaintD2D(ID2D1RenderTarget &rt, const int width, const int height) {
+        rt.Clear(d2d::Rgba(24, 45, 44));
         try {
             const int h = width_ * 3 / 4;
-            if (background_.bgra.empty()) background_ = BuildBackground(ResourceManager(directory_).Path(AssetId::Background), width_, h);
+            if (background_.bgra.empty())
+                background_ = BuildBackground(ResourceManager(directory_).Path(AssetId::Background), width_, h);
             const int ui_w = width_ == 1024 ? 1024 : 1440;
             const int ui_h = ui_w * 3 / 4;
-            const float hud_scale = static_cast<float>(width_) / static_cast<float>(ui_w);
+            const float sx = static_cast<float>(width) / static_cast<float>(ui_w);
+            const float sy = static_cast<float>(height) / static_cast<float>(ui_h);
+
+            d2d::DrawImage(rt, background_, d2d::RectF(0.0f, 0.0f, static_cast<float>(width),
+                                                       static_cast<float>(height)));
+
+            rt.SetTransform(D2D1::Matrix3x2F::Scale(sx, sy));
             FinalScene scene(artwork_.Text(), width_ == 1024, GetDpiForWindow(window_));
-            const float hd = width_ == 1024 ? 1.4f : 1.f;
-            const auto image = [&](std::string key, Gdiplus::RectF bounds, std::function<void(Gdiplus::Graphics &)> draw) {
-                bounds.X *= hd; bounds.Y *= hd; bounds.Width *= hd; bounds.Height *= hd;
-                scene.Image(std::move(key), bounds, [hd, draw](Gdiplus::Graphics &g) { g.ScaleTransform(hd, hd); draw(g); });
-            };
-            {
-                Gdiplus::Graphics g(dc);
-                const float s = r.right / static_cast<float>(width_);
-                g.ScaleTransform(s, s);
-                g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-                Gdiplus::Bitmap bg(width_, h, width_ * 4, PixelFormat32bppARGB, background_.bgra.data());
-                g.DrawImage(&bg, 0, 0);
-                g.ScaleTransform(hud_scale, hud_scale);
-                if (state_.initialized) {
-                    const auto hud = BuildOriginalHud(state_, ui_w);
-                    artwork_.Sprite(g, 589, hud.panel[0], hud.panel[1]);
-                    const int cx = static_cast<int>(hud.center[0]), cy = static_cast<int>(hud.center[1]);
-                    const float u = hud.scale;
-                    const TextKey winds[]{TextKey::center_east, TextKey::center_south, TextKey::center_west, TextKey::center_north};
-                    const TextKey hands[]{TextKey::center_hand_one, TextKey::center_hand_two, TextKey::center_hand_three, TextKey::center_hand_four};
-                    scene.Text(artwork_.TextRun(winds[state_.round / 4 % 4], cx - 30 * u, cy - 17 * u));
-                    scene.Text(artwork_.TextRun(hands[state_.round % 4], cx - 10 * u, cy - 17 * u));
-                    scene.Text(artwork_.TextRun(TextKey::center_hand_unit, cx + 10 * u, cy - 17 * u));
-                    if (!state_.variant) {
-                        artwork_.Sprite(g, 401, cx - static_cast<int>(18 * u), cy + static_cast<int>(6 * u), false, true);
-                        artwork_.Sprite(g, 402, cx + static_cast<int>(2 * u), cy + static_cast<int>(6 * u), false, true);
-                        Text(g, std::to_wstring(state_.sticks), cx - 12 * u, cy - 3 * u, 10 * u, 18 * u, 11 * u, L"System",
-                             Gdiplus::Color(255, 0, 0, 0));
-                        Text(g, std::to_wstring(state_.honba), cx + 8 * u, cy - 3 * u, 10 * u, 18 * u, 11 * u, L"System",
-                             Gdiplus::Color(255, 0, 0, 0));
-                    }
+            if (state_.initialized) {
+                const auto hud = BuildOriginalHud(state_, ui_w);
+                DrawSprite(rt, artwork_, 589, static_cast<float>(hud.panel[0]), static_cast<float>(hud.panel[1]));
+                const float cx = static_cast<float>(hud.center[0]), cy = static_cast<float>(hud.center[1]);
+                const float u = hud.scale;
+                const TextKey winds[]{TextKey::center_east, TextKey::center_south, TextKey::center_west, TextKey::center_north};
+                const TextKey hands[]{TextKey::center_hand_one, TextKey::center_hand_two, TextKey::center_hand_three, TextKey::center_hand_four};
+                scene.Text(artwork_.TextRun(winds[state_.round / 4 % 4], cx - 30 * u, cy - 17 * u));
+                scene.Text(artwork_.TextRun(hands[state_.round % 4], cx - 10 * u, cy - 17 * u));
+                scene.Text(artwork_.TextRun(TextKey::center_hand_unit, cx + 10 * u, cy - 17 * u));
+                if (!state_.variant) {
+                    DrawSprite(rt, artwork_, 401, cx - 18 * u, cy + 6 * u, false, true);
+                    DrawSprite(rt, artwork_, 402, cx + 2 * u, cy + 6 * u, false, true);
+                    d2d::DrawTextString(rt, std::to_wstring(state_.sticks),
+                                  d2d::RectF(cx - 12 * u, cy - 3 * u, 10 * u, 18 * u),
+                                  11 * u, L"System", d2d::Rgba(0, 0, 0), 1, 1, false, false, false);
+                    d2d::DrawTextString(rt, std::to_wstring(state_.honba),
+                                  d2d::RectF(cx + 8 * u, cy - 3 * u, 10 * u, 18 * u),
+                                  11 * u, L"System", d2d::Rgba(0, 0, 0), 1, 1, false, false, false);
                 }
-                artwork_.PaintChromeBackground(g);
+            }
+            for (int i = 0; i < 4; ++i) {
+                const auto r = d2d::RectFromWin32(OriginalAutoButtonRect(ui_w, i));
+                d2d::FillVerticalGradient(rt, r, d2d::Argb(0x00000000u), d2d::Argb(0x22000000u));
+                d2d::DrawRect(rt, r, d2d::Argb(0x11000000u), 1.0f);
             }
             artwork_.AppendChrome(scene, type_, {true, false, false, false}, state_.variant);
             artwork_.AppendStatus(scene, state_);
+
             const float u = ui_w == 1440 ? 1.4f : 1.0f;
             const float left = ui_w / 2.0f - 270 * u, top = ui_h / 2.0f - 200 * u;
-            image("intro-panel", {left, top, 540 * u, 400 * u}, [=](Gdiplus::Graphics &g) {
-                Gdiplus::SolidBrush shade(Gdiplus::Color(220, 0, 0, 0));
-                g.FillRectangle(&shade, left, top, 540 * u, 400 * u);
-                Gdiplus::Pen border(Gdiplus::Color(180, 180, 180), 1);
-                g.DrawRectangle(&border, left, top, 540 * u, 400 * u);
-            });
+            const auto panel_rect = d2d::RectF(left, top, 540 * u, 400 * u);
+            d2d::FillRect(rt, panel_rect, d2d::Rgba(0, 0, 0, 220));
+            d2d::DrawRect(rt, panel_rect, d2d::Rgba(180, 180, 180), 1.0f);
+
             scene.Text(artwork_.TextRun(resuming_ ? TextKey::title_resume : TextKey::title_match,
-                left + 270 * u, top + 71 * u, true));
+                                        left + 270 * u, top + 71 * u, true));
             // Absolute/relative seat 0 stays at the bottom; dealer only changes wind.
             constexpr int xs[]{175, 315, 175, 35}, ys[]{274, 239, 204, 239};
             for (int i: {2, 3, 1, 0}) {
                 if (!SeatPresent(state_.seat_mask, i)) continue;
                 const float x = left + xs[i] * u, y = top + ys[i] * u;
-                image("intro-seat-" + std::to_string(i), {x, y, 190 * u, 42 * u}, [=](Gdiplus::Graphics &g) {
-                    Gdiplus::LinearGradientBrush card(Gdiplus::PointF(x, y), Gdiplus::PointF(x, y + 42 * u),
-                        Gdiplus::Color(255, 34, 34, 34), Gdiplus::Color(136, 17, 17, 17));
-                    g.FillRectangle(&card, x, y, 190 * u, 42 * u);
-                    Text(g, Wide(state_.players[i].name), x + 62 * u, y + 2 * u, 105 * u, 19 * u, (40.0f / 3) * u, L"System");
-                    const auto rank = state_.players[i].rank;
-                    Text(g, rank < 0 ? L"未提供" : Wide(SeatRankLabel(rank)), x + 62 * u, y + 20 * u, 105 * u, 18 * u, (32.0f / 3) * u, L"System");
-                });
+                d2d::FillVerticalGradient(rt, d2d::RectF(x, y, 190 * u, 42 * u),
+                                          d2d::Rgba(34, 34, 34, 255), d2d::Rgba(17, 17, 17, 136));
+                d2d::DrawTextString(rt, Wide(state_.players[i].name),
+                              d2d::RectF(x + 62 * u, y + 2 * u, 105 * u, 19 * u),
+                              (40.0f / 3.0f) * u, L"System", d2d::Rgba(255, 255, 255), 1, 1);
+                const auto rank = state_.players[i].rank;
+                d2d::DrawTextString(rt, rank < 0 ? L"未提供" : Wide(SeatRankLabel(rank)),
+                              d2d::RectF(x + 62 * u, y + 20 * u, 105 * u, 18 * u),
+                              (32.0f / 3.0f) * u, L"System", d2d::Rgba(255, 255, 255), 1, 1);
                 constexpr TextKey winds[]{TextKey::seat_neutral_east, TextKey::seat_neutral_south,
-                    TextKey::seat_neutral_west, TextKey::seat_neutral_north};
-                if (state_.initialized) scene.Text(artwork_.TextRun(winds[SeatWind(state_.seat_mask, state_.dealer, i)],
-                    x + 30 * u, y + 21 * u, true, true));
+                                          TextKey::seat_neutral_west, TextKey::seat_neutral_north};
+                if (state_.initialized)
+                    scene.Text(artwork_.TextRun(winds[SeatWind(state_.seat_mask, state_.dealer, i)],
+                                                x + 30 * u, y + 21 * u, true, true));
             }
-            if (!resuming_) image("intro-countdown-" + std::to_string(seconds_),
-                {left + 304 * u, top + 350 * u, 16 * u, 10 * u}, [=](Gdiplus::Graphics &g) {
-                    Text(g, std::to_wstring(seconds_), left + 304 * u, top + 350 * u, 16 * u, 10 * u, 8 * u, L"System");
-                });
-            scene.Paint(dc, ui_w, ui_h, r.right, r.bottom, r);
+            if (!resuming_) {
+                d2d::DrawTextString(rt, std::to_wstring(seconds_),
+                              d2d::RectF(left + 304 * u, top + 350 * u, 16 * u, 10 * u),
+                              8 * u, L"System", d2d::Rgba(255, 255, 255), 1, 1, false, false, false);
+            }
+
+            rt.SetTransform(D2D1::Matrix3x2F::Identity());
+            scene.VisitText(ui_w, ui_h, width, height,
+                            [&](TextRenderer &renderer, const TextRenderContext &ctx, const SceneTextRun &run) {
+                                d2d::DrawTextRun(rt, renderer, ctx, run, static_cast<float>(run.opacity));
+                            });
         } catch (const std::exception &e) {
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(255, 190, 160));
+            rt.SetTransform(D2D1::Matrix3x2F::Identity());
             const auto message = Wide(std::string("Match start artwork failed: ") + e.what());
-            r.left += 12;
-            r.top += 12;
-            DrawTextW(dc, message.c_str(), -1, &r, DT_WORDBREAK);
+            d2d::DrawTextString(rt, message,
+                          d2d::RectF(12.0f, 12.0f, static_cast<float>(std::max(1, width - 24)),
+                                     static_cast<float>(std::max(1, height - 24))),
+                          14.0f, L"Segoe UI", d2d::Rgba(255, 190, 160), 0, 0, true, false, true);
         }
+    }
+
+    void MatchIntroView::Paint(const HDC dc) {
+        RECT r{};
+        GetClientRect(window_, &r);
+        d2d_surface_.PaintDc(dc, r, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+            PaintD2D(rt, w, h);
+        });
     }
 
     void MatchIntroView::Capture(const HDC dc) {
@@ -313,7 +318,14 @@ LRESULT CALLBACK MatchIntroView::Procedure(const HWND window, const UINT message
                 return 0;
             }
             if (message == WM_PAINT) {
-                self->buffer_.Paint(window, [&](const HDC dc) { self->Paint(dc); });
+                if (!self->d2d_surface_.PaintWindow(window, [&](ID2D1RenderTarget &rt, const int w, const int h) {
+                        self->PaintD2D(rt, w, h);
+                    })) {
+                    PAINTSTRUCT ps{};
+                    const HDC dc = BeginPaint(window, &ps);
+                    self->Paint(dc);
+                    EndPaint(window, &ps);
+                }
                 return 0;
             }
             if (message == WM_PRINTCLIENT) {

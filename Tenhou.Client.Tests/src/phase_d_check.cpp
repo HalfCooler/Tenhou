@@ -23,7 +23,7 @@ namespace {
     tenhou::Bytes ReadAllBytes(const std::filesystem::path &path) {
         std::ifstream input(path, std::ios::binary);
         Check(static_cast<bool>(input), ("Cannot open file: " + path.string()).c_str());
-        return tenhou::Bytes(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        return tenhou::Bytes(std::istreambuf_iterator(input), std::istreambuf_iterator<char>());
     }
 
     // Portable mock verifying ITextRasterizer can be implemented with zero Win32/GDI+ headers.
@@ -194,11 +194,21 @@ namespace {
         Check(store.LoadSoundMode() == 2, "Sound mode clamp failed");
         store.SaveSoundVolume(75);
         Check(store.LoadPreferences().se_volume == 75, "Sound volume persistence failed");
+        store.SaveSoundVolume(100);
+        Check(store.LoadPreferences().se_volume == 100, "Sound default volume persistence failed");
+        store.SaveSoundOverride("SE_PON", "none");
+        Check(store.LoadSoundOverride("SE_PON") == "none", "Sound override save failed");
+        store.SaveSoundOverride("SE_PON", std::nullopt);
+        Check(store.LoadSoundOverride("SE_PON").empty(), "Sound override clear failed");
 
         store.SaveMusicMasterVolume(150);
         Check(store.LoadMusicMasterVolume() == 150, "Music master volume persistence failed");
         store.SaveMusicTrackVolume("BGM0", 120);
         Check(store.LoadMusicTrackVolume("BGM0") == 120, "Music track volume persistence failed");
+        store.SaveMusicTrackFile("BGM0", "none");
+        Check(store.LoadMusicTrackFile("BGM0") == "none", "Music track file save failed");
+        store.SaveMusicTrackFile("BGM0", std::nullopt);
+        Check(store.LoadMusicTrackFile("BGM0").empty(), "Music track file clear failed");
 
         store.SaveReplayDirectory("C:/Replays/Tenhou");
         Check(store.LoadReplayDirectory() == "C:/Replays/Tenhou", "Replay dir save failed");
@@ -209,7 +219,7 @@ namespace {
         Check(store.SaveScreenSize("1920x1440"), "SaveScreenSize should report changed");
         Check(!store.SaveScreenSize("1920x1440"), "SaveScreenSize duplicate should report unchanged");
         Check(store.LoadScreenSize() == "1920x1440", "LoadScreenSize round-trip failed");
-        store.SaveFullscreenSize(std::pair<int, int>{2560, 1440});
+        store.SaveFullscreenSize(std::pair{2560, 1440});
         Check(store.LoadFullscreenSize() == "2560,1440", "Fullscreen size save failed");
         store.SaveFullscreenSize(std::nullopt);
         Check(store.LoadFullscreenSize().empty(), "Fullscreen size clear failed");
@@ -361,15 +371,28 @@ namespace {
         snap.origin_lobby = tenhou::OfflineLobby(tenhou::FixtureProfile());
         snap.origin_lobby->Enter("L8141");
         snap.origin_error = "ACCOUNT_REQUIRED";
-        vm.SyncServiceSnapshot(snap);
+        Check(vm.SyncServiceSnapshot(snap), "Service snapshot room change should return true");
+        Check(!vm.SyncServiceSnapshot(snap), "Service snapshot duplicate room should return false");
         Check(vm.lobby().room() == "L8141", "Service snapshot room sync failed");
         Check(vm.ServiceErrorSummary() == "该操作需要已注册账号", "Service error summary mismatch");
 
-        // Contest register -> join -> cancel cycle (offline mode).
-        vm.SetMode(false, false);
+        // Contest register -> join -> cancel cycle (offline + service-backed commands).
         const std::uint64_t now = 1'700'000'000ULL;
         tenhou::OfflineContest contest{"测试大会", 4, 9, 10, false, false, false, now - 60, now + 3600};
+        vm.SetMode(false, true);
         vm.lobby().Enter("C00112233");
+        vm.lobby().SetContest("C00112233", contest);
+        const auto reg_cmd = vm.ContestPrimaryAction(now);
+        Check(reg_cmd && reg_cmd->kind == "register" && reg_cmd->argument.empty(),
+              "Service contest register command mismatch");
+        contest.registered = true;
+        vm.lobby().SetContest("C00112233", contest);
+        const auto join_cmd = vm.ContestPrimaryAction(now);
+        Check(join_cmd && join_cmd->kind == "join" && join_cmd->argument == "9",
+              "Service contest join command must emit contest rule");
+
+        vm.SetMode(false, false);
+        contest.registered = false;
         vm.lobby().SetContest("C00112233", contest);
         Check(vm.lobby().ContestAction(now) == tenhou::ContestStatus::Register, "Contest initial status mismatch");
         vm.ContestPrimaryAction(now);
@@ -378,6 +401,10 @@ namespace {
         Check(vm.lobby().ContestAction(now) == tenhou::ContestStatus::Reserved, "Contest should be reserved after join");
         vm.ContestPrimaryAction(now);
         Check(vm.lobby().reservations() == 0, "Contest cancel did not clear reservations");
+
+        vm.ResetTransientState();
+        Check(!vm.move_declined() && !vm.lobby().pending().has_value() && vm.lobby().reservations() == 0,
+              "ResetTransientState failed");
     }
 } // namespace
 

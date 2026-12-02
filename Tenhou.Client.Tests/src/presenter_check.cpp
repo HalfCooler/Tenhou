@@ -38,7 +38,7 @@ namespace {
 
         HandProjection projection;
         auto state = projection.Project(online);
-        Check(state.players[0].hand == std::vector<int>({0, 4, 72, 76}),
+        Check(state.players[0].hand == std::vector({0, 4, 72, 76}),
               "Initial two-suit hand order mismatch");
 
         // Draw a pin tile (36): suit_order now has all 3 suits so pin stays at the rightmost suit group after sort.
@@ -47,7 +47,7 @@ namespace {
         online.players[0].known_hand.push_back(36);
         online.players[0].drawn_tile = 36;
         state = projection.Project(online);
-        Check(state.players[0].hand == std::vector<int>({0, 4, 72, 76, 36}) &&
+        Check(state.players[0].hand == std::vector({0, 4, 72, 76, 36}) &&
                   state.players[0].drawn_tile == 36,
               "Separated drawn tile must stay at the end");
 
@@ -55,14 +55,14 @@ namespace {
         ReplayState before, after;
         Check(projection.MoveHandTile(36, 72, online, &before, &after) && !projection.auto_sort(),
               "Manual tile move did not disable auto_sort");
-        Check(after.players[0].hand == std::vector<int>({0, 4, 36, 72, 76}) &&
+        Check(after.players[0].hand == std::vector({0, 4, 36, 72, 76}) &&
                   after.players[0].drawn_tile == 76,
               "Manual insertion did not remap display drawn slot to back");
 
         // Re-enabling auto_sort restores sorted order (man, sou, pin because pin was previously absent) + separated draw.
         Check(projection.SetAutoSort(true, online, &before, &after) && projection.auto_sort(),
               "Re-enabling auto_sort failed");
-        Check(after.players[0].hand == std::vector<int>({0, 4, 72, 76, 36}) &&
+        Check(after.players[0].hand == std::vector({0, 4, 72, 76, 36}) &&
                   after.players[0].drawn_tile == 36,
               "Suit order after absent-suit promotion did not keep pin behind sou");
 
@@ -109,7 +109,7 @@ namespace {
             Check(seq.SetState(state, {"A", "B", "C", "D"}, true, 1000, init_fx), "SetState rejected new state");
             auto open_fx = seq.SetVisible(true, 1000);
             Check(seq.Animating() && open_fx.sounds == std::vector<unsigned>{101} &&
-                      open_fx.presentation_timer_ms == std::optional<unsigned>{10u},
+                      open_fx.presentation_timer_ms == std::optional{10u},
                   "Riichi settlement did not emit opening sound 101 and 10ms timer");
 
             // 30 frames to reveal yaku[0] (id 1), then 54 frames to hit ura pause before id 53!
@@ -128,7 +128,7 @@ namespace {
             // Next 54 ticks -> hits `next_ura && !ura_pause_done_` and requests 1200ms timer!
             for (int i = 0; i < 53; ++i) seq.PresentationTick(2000);
             auto ura_wait = seq.PresentationTick(2400);
-            Check(ura_wait.presentation_timer_ms == std::optional<unsigned>{1200u} &&
+            Check(ura_wait.presentation_timer_ms == std::optional{1200u} &&
                       ura_wait.sounds.empty() && seq.UraPending(),
                   "Missing 1200ms native pause before ura dora row");
 
@@ -141,7 +141,7 @@ namespace {
             for (int i = 0; i < 11; ++i) seq.PresentationTick(3700);
             auto done = seq.PresentationTick(3800);
             Check(!seq.Animating() && seq.Complete() && done.notify_presentation_done &&
-                      done.presentation_timer_ms == std::optional<unsigned>{0u} && seq.EnterFinalLabel(),
+                      done.presentation_timer_ms == std::optional{0u} && seq.EnterFinalLabel(),
                   "Riichi receipt did not complete cleanly or set END label");
 
             // Confirm advances to FinalPage -> plays SE_GAMEEND (115) and notifies BGM_GAME9.
@@ -316,7 +316,7 @@ namespace {
             // Self draw T56 + automatic tsumogiri enabled -> waits 1000ms before auto-submitting!
             seq.set_automatic(2, true); // tsumogiri
             auto self_draw = feed("<T56 />");
-            Check(self_draw.auto_discard_timer_ms == std::optional<unsigned>{1000u},
+            Check(self_draw.auto_discard_timer_ms == std::optional{1000u},
                   "Self draw did not arm 1000ms automatic discard timer");
             ctx.tick_ms = 1999;
             Check(!seq.AutomaticAction(session.snapshot, ctx, false).submit_action.has_value(),
@@ -374,7 +374,7 @@ namespace {
             auto agari = feed("<AGARI who=\"0\" fromWho=\"0\" hai=\"0,4,8,12,16,20,24,28,32,36,40,44,48,72\" "
                               "machi=\"72\" ten=\"30,4000,1\" yaku=\"0,1\" doraHai=\"52\" "
                               "sc=\"250,40,250,-20,250,-10,250,-10\" />");
-            Check(seq.pause_ticks() == 0 && agari.result_timer_ms == std::optional<unsigned>{2000u} &&
+            Check(seq.pause_ticks() == 0 && agari.result_timer_ms == std::optional{2000u} &&
                       seq.result_deadline() == 8000 && !seq.show_results(),
                   "AGARI did not set 2000ms result timer");
 
@@ -386,7 +386,7 @@ namespace {
             ctx.tick_ms = 8000;
             paused_snap.table_paused = false;
             auto unpaused = seq.SyncSnapshot(paused_snap, paused_snap, ctx, motion);
-            Check(seq.result_deadline() == 9500 && unpaused.result_timer_ms == std::optional<unsigned>{1500u},
+            Check(seq.result_deadline() == 9500 && unpaused.result_timer_ms == std::optional{1500u},
                   "Table pause did not shift AGARI settlement deadline");
             ctx.tick_ms = 9500;
             auto expired = seq.ResultTimerExpired(session.snapshot, ctx, motion);

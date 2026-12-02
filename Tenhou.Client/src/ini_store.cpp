@@ -93,7 +93,7 @@ namespace tenhou {
             std::string current_section;
             std::size_t pos = 0;
             while (pos < content.size()) {
-                std::size_t end = content.find('\n', pos);
+                const std::size_t end = content.find('\n', pos);
                 std::string_view line_view = end == std::string_view::npos
                     ? content.substr(pos)
                     : content.substr(pos, end - pos);
@@ -102,10 +102,8 @@ namespace tenhou {
 
                 IniLine item;
                 item.raw.assign(line_view);
-                const auto trimmed = Trim(line_view);
-                if (!trimmed.empty() && trimmed.front() == '[') {
-                    const auto close = trimmed.find(']');
-                    if (close != std::string_view::npos) {
+                if (const auto trimmed = Trim(line_view); !trimmed.empty() && trimmed.front() == '[') {
+                    if (const auto close = trimmed.find(']'); close != std::string_view::npos) {
                         current_section = LowerAscii(Trim(trimmed.substr(1, close - 1)));
                         item.section = current_section;
                         item.is_section = true;
@@ -149,8 +147,7 @@ namespace tenhou {
             std::filesystem::file_time_type mtime{};
             if (exists) mtime = std::filesystem::last_write_time(key, ec);
             const bool has_mtime = exists && !ec;
-            const auto it = g_cache.find(key);
-            if (it != g_cache.end() && it->second.has_mtime == has_mtime &&
+            if (const auto it = g_cache.find(key); it != g_cache.end() && it->second.has_mtime == has_mtime &&
                 (!has_mtime || it->second.mtime == mtime)) {
                 return it->second;
             }

@@ -81,14 +81,14 @@ int main() {
         cue_state.event_seq = 40; cue_state.events = {{40, "draw", 0, 12, -1}};
         Check(cursor.Consume(cue_state, false).empty() && cursor.resynchronized, "Event gap did not align to snapshot");
         auto offers = ParseVariantActions("discard:0;discard:1;dingque:2;exchange:0,1,4;exchange:0,4,8", "table", 7, 108);
-        Check(offers[0].tiles == std::vector<int>{0} && offers[1].tiles == std::vector<int>{1} && offers[2].tiles.empty() && offers[2].suit == 2, "Action parameters lost their types");
+        Check(offers[0].tiles == std::vector{0} && offers[1].tiles == std::vector{1} && offers[2].tiles.empty() && offers[2].suit == 2, "Action parameters lost their types");
         Check(ParseNetworkMessage(offers[1].messages[0]).attributes.at("tiles") == "1", "Clicked entity changed on wire");
         Reject([] { ParseVariantActions("exchange:0,0,4", "t", 1, 108); }, "Invalid exchange accepted");
         Reject([] { ParseVariantActions("dingque:3", "t", 1, 108); }, "Invalid suit accepted");
         ActionSnapshot actions; actions.enabled = true; actions.revision = 4; actions.choices = offers;
         ActionSelection selection; selection.Open(actions, "exchange");
         selection.Pick(actions, 0); selection.Pick(actions, 1);
-        Check(selection.Selectable(actions) == std::vector<int>({0, 1, 4}), "Exchange candidates escaped legal combinations");
+        Check(selection.Selectable(actions) == std::vector({0, 1, 4}), "Exchange candidates escaped legal combinations");
         Check(selection.Pick(actions, 4) == static_cast<std::size_t>(-1) && selection.Confirm(actions) == 3, "Exchange skipped explicit confirmation");
         selection.Pick(actions, 1); selection.Pick(actions, 8);
         Check(selection.Confirm(actions) == 4, "Exchange physical selection was replaced");
@@ -217,7 +217,7 @@ int main() {
         mcr["receipt0_hand"] = ""; mcr["receipt0_reveal3"] = "2,6,10";
         const auto disclosed = ParseVariantState(mcr);
         Check(disclosed.settlement.receipts[0].has_revealed[1] &&
-            disclosed.settlement.receipts[0].revealed[1] == std::vector<int>({2,6,10}) &&
+            disclosed.settlement.receipts[0].revealed[1] == std::vector({2,6,10}) &&
             !disclosed.settlement.receipts[0].has_revealed[0], "Draw disclosure did not rotate or invented an absent hand");
         std::cout << "PASS variant parsing, entities, exchange, multi-kan, retirement, wall cursors and revision/pending/recovery\n";
         return 0;

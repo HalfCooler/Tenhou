@@ -1,6 +1,7 @@
 #pragma once
 #include "client_preferences.hpp"
-#include "offline_lobby.hpp"
+#include "d2d_canvas.hpp"
+#include "offline_lobby_view_model.hpp"
 #include "original_display.hpp"
 #include "paint_buffer.hpp"
 #include <array>
@@ -24,7 +25,7 @@ namespace tenhou {
         void SetServiceSnapshot(const LobbySnapshot &snapshot);
         void Capture(HDC dc);
         bool HandleKey(UINT key);
-        bool contest() const { return state_.contest(); }
+        bool contest() const { return vm_.lobby().contest(); }
 
     private:
         static LRESULT CALLBACK Procedure(HWND, UINT, WPARAM, LPARAM);
@@ -44,6 +45,7 @@ namespace tenhou {
         void PaintCertification(HDC dc);
         void PaintLobby(HDC dc);
         void PaintViewport(HDC dc);
+        void PaintViewportD2D(ID2D1RenderTarget &rt, int width, int height);
         void PaintPanel(HDC dc);
         void PaintCandidates(HDC dc);
         void PaintContest(HDC dc) const;
@@ -63,16 +65,12 @@ namespace tenhou {
         std::function<void(Action)> action_;
         std::function<void(const std::string &)> log_;
         Submit submit_;
-        OfflineLobby state_{FixtureProfile()};
+        OfflineLobbyViewModel vm_{FixtureProfile()};
         std::vector<std::string> history_;
-        RankedTier tier_ = RankedTier::General;
-        unsigned outer_ = 0, lifetime_ = kRankedFourProfile, monthly_ = kDefaultMonthlyProfile;
         std::array<LobbyStatistics, 2> private_lifetime_{};
-        OfflineLobbyTiming timing_;
         std::uint64_t seconds_ = 0;
         std::uint64_t service_clock_ = 0, service_clock_at_ = 0;
-        std::string service_pending_, service_error_;
-        bool visible_ = false, move_declined_ = false, toutenkou_ = false, official_ = false, service_ready_ = true;
+        bool visible_ = false, toutenkou_ = false;
         HWND parent_, viewport_ = nullptr, panel_ = nullptr;
         HFONT font_ = nullptr;
         HWND certificate_ = nullptr, certificate_ok_ = nullptr;
@@ -80,11 +78,11 @@ namespace tenhou {
         std::wstring certificate_body_;
         int certificate_width_ = 812, certificate_height_ = 658;
         float certificate_scale_ = 1.4f;
-        std::unique_ptr<Gdiplus::Bitmap> certificate_image_;
         PaintBuffer certificate_buffer_;
         std::map<unsigned, HWND> buttons_;
         DisplayArtwork artwork_;
         Image background_;
-        PaintBuffer viewport_buffer_, panel_buffer_;
+        d2d::WindowSurface viewport_surface_, panel_surface_, certificate_surface_;
+        PaintBuffer panel_buffer_;
     };
 }

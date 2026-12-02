@@ -1,4 +1,5 @@
 #pragma once
+#include "d2d_canvas.hpp"
 #include "matchmaking.hpp"
 #include "matchmaking_view_model.hpp"
 #include "network_protocol.hpp"
@@ -47,5 +48,6 @@ namespace tenhou {
         std::function<void(const std::string &)> log_;
         Request request_;
         DisplayArtwork artwork_;
+        d2d::WindowSurface d2d_surface_;
     };
 }
