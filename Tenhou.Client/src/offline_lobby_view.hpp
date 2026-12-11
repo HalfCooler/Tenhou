@@ -13,7 +13,7 @@ namespace tenhou {
 
     class OfflineLobbyView {
     public:
-        enum class Action { Settings, OpenReplay, Logout, RoomConfirmed };
+        enum class Action { Settings, OpenReplay, Logout, RoomConfirmed, PracticeAndFriendRooms };
         using Submit = std::function<void(const std::string &, const std::string &)>;
         OfflineLobbyView(HWND parent, std::filesystem::path config, std::function<void(Action)> action,
                          std::function<void(const std::string &)> log, Submit submit = {});
@@ -70,7 +70,7 @@ namespace tenhou {
         std::array<LobbyStatistics, 2> private_lifetime_{};
         std::uint64_t seconds_ = 0;
         std::uint64_t service_clock_ = 0, service_clock_at_ = 0;
-        bool visible_ = false, toutenkou_ = false;
+        bool visible_ = false, toutenkou_ = false, platform_json_ = false;
         HWND parent_, viewport_ = nullptr, panel_ = nullptr;
         HFONT font_ = nullptr;
         HWND certificate_ = nullptr, certificate_ok_ = nullptr;

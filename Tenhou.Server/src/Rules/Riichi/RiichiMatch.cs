@@ -17,8 +17,9 @@ public sealed partial class RiichiMatch : IMatch
     private readonly Dictionary<int, List<MatchAction>> claims = [];
     private readonly Dictionary<int, MatchAction> responses = [];
     private int lastActor = -1, lastTile = -1, pendingRiichi = -1, pendingDora, doraCount = 1,
-        replacements, nextRound, nextHonba;
-    private bool rinshan, interrupted, kanDiscard, kanFlip;
+        replacements, normalDraws, nextRound, nextHonba, roundStartEventIndex = -1;
+    private int[] dice = [0, 0];
+    private bool rinshan, interrupted, kanDiscard, kanFlip, pendingReplacement;
     private string claimKind = "discard";
     private readonly int[] scores = new int[4];
     public RiichiOptions Options { get; }
@@ -41,10 +42,67 @@ public sealed partial class RiichiMatch : IMatch
         Options = options; this.random = random;
         for (int s = 0; s < PlayerCount; ++s) scores[s] = options.Starting;
     }
-    private void Emit(string kind, Dictionary<string, string>? data = null, Dictionary<int, int>? hints = null)
-        => events.Add(new(kind, data ?? [], hints ?? []));
+    private void Emit(string kind, RiichiEvent payload, Dictionary<int, int>? hints = null)
+        => events.Add(new MatchEvent(kind, [], hints ?? [], payload));
     public List<int> Dora(bool ura = false) => Enumerable.Range(0, doraCount)
         .Select(i => dead[Options.ReplacementLimit + 2 * i + (ura ? 1 : 0)]).ToList();
+    public RiichiRoundSnapshot? BuildRoundSnapshot()
+    {
+        if (HandNumber == 0 || roundStartEventIndex < 0) return null;
+        var settlements = new List<RiichiEvent>();
+        RiichiFinalStanding[]? finalStandings = null;
+        for (int i = roundStartEventIndex; i < events.Count; ++i)
+        {
+            if (events[i].Payload is WinningHandSettledEvent win)
+            {
+                settlements.Add(win);
+                if (win.FinalStandings is not null) finalStandings = win.FinalStandings;
+            }
+            else if (events[i].Payload is DrawSettledEvent draw)
+            {
+                settlements.Add(draw);
+                if (draw.FinalStandings is not null) finalStandings = draw.FinalStandings;
+            }
+            else if (events[i].Payload is MatchEndedEvent ended)
+            {
+                finalStandings = ended.FinalStandings;
+            }
+        }
+        var seats = new RiichiSeatSnapshot[4];
+        for (int s = 0; s < 4; ++s)
+        {
+            Player p = Players[s];
+            int riichiState = p.Riichi ? 2 : (pendingRiichi == s ? 1 : 0);
+            seats[s] = new RiichiSeatSnapshot(
+                s,
+                scores[s],
+                [.. p.Hand],
+                [.. p.DealHand],
+                p.Drawn,
+                p.Drawn >= 0,
+                riichiState,
+                [.. p.RiverHistory],
+                p.Melds.Select(m => m.ToSnapshot()).ToArray(),
+                [.. p.Nuki]);
+        }
+        return new RiichiRoundSnapshot(
+            (Round / PlayerCount * 4 + Round % PlayerCount) % 16,
+            Honba,
+            Sticks,
+            [.. dice],
+            Dealer,
+            HandEnded || IsComplete ? -1 : Turn,
+            HandEnded || IsComplete ? -1 : (claimKind == "discard" && Phase == "claims" ? lastActor : -1),
+            [.. Dora()],
+            normalDraws,
+            replacements,
+            pendingReplacement,
+            HandEnded || IsComplete,
+            IsComplete,
+            seats,
+            settlements,
+            finalStandings);
+    }
     private int[] TileSet() => Enumerable.Range(0, 136).Where(t => PlayerCount != 3 || t / 4 is < 1 or > 7).ToArray();
     public void Start(int[]? wall = null)
     {
@@ -60,21 +118,32 @@ public sealed partial class RiichiMatch : IMatch
         walls.Add((int[])tiles.Clone());
         Dealer = Round % PlayerCount;
         Players = Enumerable.Range(0, 4).Select(_ => new Player()).ToArray();
-        Dictionary<string, string> attrs = [];
+        int[][] dealHands = [[], [], [], []];
         for (int i = 0; i < 13 * PlayerCount; ++i) Players[(Dealer + i % PlayerCount) % PlayerCount].Hand.Add(tiles[i]);
         for (int s = 0; s < PlayerCount; ++s)
         {
-            attrs["hai" + s] = List(Players[s].Hand); Players[s].Hand.Sort();
+            Players[s].DealHand.AddRange(Players[s].Hand);
+            dealHands[s] = [.. Players[s].DealHand];
+            Players[s].Hand.Sort();
         }
         int split = tiles.Length - (Options.ReplacementLimit + 10);
         live.Clear(); live.AddRange(tiles[ (13 * PlayerCount)..split ]);
         dead.Clear(); dead.AddRange(tiles[split..]); sealedTiles.Clear();
-        replacements = pendingDora = 0; doraCount = 1; interrupted = kanDiscard = false;
+        replacements = normalDraws = pendingDora = 0; doraCount = 1; interrupted = kanDiscard = pendingReplacement = false;
         pendingRiichi = -1; claims.Clear(); responses.Clear(); ++HandNumber;
         // Dice are cosmetic. Derive from the persisted wall so recovery is exact.
-        attrs["seed"] = List([(Round / PlayerCount * 4 + Round % PlayerCount) % 16, Honba, Sticks, tiles[0] % 6, tiles[1] % 6, Dora()[0]]);
-        attrs["ten"] = List(scores.Select(v => v / 100)); attrs["oya"] = Text(Dealer);
-        Emit("INIT", attrs); Draw(Dealer); Validate();
+        dice = [tiles[0] % 6, tiles[1] % 6];
+        roundStartEventIndex = events.Count;
+        Emit("RoundStarted", new RoundStartedEvent(
+            (Round / PlayerCount * 4 + Round % PlayerCount) % 16,
+            Honba,
+            Sticks,
+            [.. dice],
+            Dealer,
+            [.. Dora()],
+            [.. scores],
+            dealHands));
+        Draw(Dealer); Validate();
     }
     private void Draw(int seat, bool replacement = false, bool nuki = false)
     {
@@ -84,8 +153,9 @@ public sealed partial class RiichiMatch : IMatch
         {
             if (replacements >= Options.ReplacementLimit) throw new InvalidOperationException("Replacement exhausted");
             tile = dead[replacements++]; sealedTiles.Add(live[^1]); live.RemoveAt(live.Count - 1);
+            pendingReplacement = false;
         }
-        else { tile = live[0]; live.RemoveAt(0); }
+        else { tile = live[0]; live.RemoveAt(0); ++normalDraws; }
         Player p = Players[seat]; p.Hand.Add(tile); p.Hand.Sort(); p.Drawn = tile; ++p.Draws;
         p.TemporaryFuriten = false; p.Forbidden.Clear(); Turn = seat; Phase = "turn";
         rinshan = replacement; kanDiscard = replacement && !nuki;
@@ -95,7 +165,7 @@ public sealed partial class RiichiMatch : IMatch
             "tsumo" => 16, "riichi" => 32, "closed_kan" or "added_kan" => 2,
             "draw" => 64, "nuki" => 128, _ => 0
         };
-        Emit("TUVW"[seat] + Text(tile), hints: new() { [seat] = hint });
+        Emit("TileDrawn", new TileDrawnEvent(seat, tile, replacement), new Dictionary<int, int> { [seat] = hint });
     }
     public HandValue Value(int seat, int tile, bool tsumo = false, bool chankan = false, bool closedRob = false)
     {
@@ -103,7 +173,7 @@ public sealed partial class RiichiMatch : IMatch
         if (!tsumo)
         {
             int[] waits = evaluator.Waits(hand, PlayerCount);
-            if (p.TemporaryFuriten || p.RiichiFuriten || p.River.Any(t => waits.Contains(t / 4))) return new();
+            if (p.TemporaryFuriten || p.RiichiFuriten || p.River.Any(t => waits.Contains(t / 4))) return new HandValue();
             hand.Add(tile);
         }
         bool first = p.Draws == 1 && p.River.Count == 0 && !interrupted;
@@ -120,7 +190,7 @@ public sealed partial class RiichiMatch : IMatch
             KanDiscard = !tsumo && claimKind == "discard" && kanDiscard
         };
         HandValue value = Evaluate(hand, p.Melds, tile, Options, context);
-        return closedRob && !value.Yakuman.Contains(47) && !value.Yakuman.Contains(48) ? new() : value;
+        return closedRob && !value.Yakuman.Contains(47) && !value.Yakuman.Contains(48) ? new HandValue() : value;
     }
     private static void Remove(List<int> hand, int tile)
     {
@@ -141,20 +211,20 @@ public sealed partial class RiichiMatch : IMatch
         if (Phase != "turn" || seat != Turn) return [];
         Player p = Players[seat]; List<MatchAction> result = [];
         foreach (int t in p.Hand)
-            if ((!p.Riichi || t == p.Drawn) && !p.Forbidden.Contains(t / 4)) result.Add(new("discard", [t]));
+            if ((!p.Riichi || t == p.Drawn) && !p.Forbidden.Contains(t / 4)) result.Add(new MatchAction("discard", [t]));
         if (p.Drawn < 0) return result;
-        if (Value(seat, p.Drawn, true).Han > 0) result.Add(new("tsumo"));
-        if (p.River.Count == 0 && !interrupted && p.Hand.Select(t => t / 4).Where(Terminal).Distinct().Count() >= 9) result.Add(new("draw"));
+        if (Value(seat, p.Drawn, true).Han > 0) result.Add(new MatchAction("tsumo"));
+        if (p.River.Count == 0 && !interrupted && p.Hand.Select(t => t / 4).Where(Terminal).Distinct().Count() >= 9) result.Add(new MatchAction("draw"));
         if (!p.Riichi && p.Closed && scores[seat] >= 1000 && live.Count >= PlayerCount)
             foreach (MatchAction a in result.ToArray())
                 if (a.Kind == "discard")
                 {
                     List<int> rest = [.. p.Hand]; Remove(rest, a.Tiles[0]);
-                    if (evaluator.Waits(rest, PlayerCount).Length > 0) result.Add(new("riichi", a.Tiles));
+                    if (evaluator.Waits(rest, PlayerCount).Length > 0) result.Add(new MatchAction("riichi", a.Tiles));
                 }
         if (PlayerCount == 3 && live.Count > 0 && replacements < Options.ReplacementLimit)
             foreach (int t in p.Hand)
-                if (t / 4 == 30 && (!p.Riichi || t == p.Drawn)) result.Add(new("nuki", [t]));
+                if (t / 4 == 30 && (!p.Riichi || t == p.Drawn)) result.Add(new MatchAction("nuki", [t]));
         if (live.Count > 0 && replacements < Options.ReplacementLimit && KanCount < 4)
         {
             int[] c = Counts(p.Hand);
@@ -172,10 +242,10 @@ public sealed partial class RiichiMatch : IMatch
                         int[] waits = evaluator.Waits(before, PlayerCount);
                         allowed = waits.Length > 0 && waits.SequenceEqual(evaluator.Waits(rest, PlayerCount));
                     }
-                    if (allowed) result.Add(new("closed_kan", same));
+                    if (allowed) result.Add(new MatchAction("closed_kan", same));
                 }
                 if (!p.Riichi && p.Melds.Any(m => m.Kind == "pon" && m.Tiles[0] / 4 == k))
-                    foreach (int t in same) result.Add(new("added_kan", [t]));
+                    foreach (int t in same) result.Add(new MatchAction("added_kan", [t]));
             }
         }
         return result;
@@ -205,8 +275,8 @@ public sealed partial class RiichiMatch : IMatch
         else if (action.Kind == "nuki")
         {
             Player p = Players[seat]; Remove(p.Hand, action.Tiles[0]); p.Nuki.Add(action.Tiles[0]); p.Drawn = -1;
-            lastActor = seat; lastTile = action.Tiles[0]; claimKind = "nuki"; PrepareClaims();
-            Emit("N", new() { ["who"] = Text(seat), ["m"] = Text((lastTile << 8) | 32) }, Hints());
+            lastActor = seat; lastTile = action.Tiles[0]; claimKind = "nuki"; pendingReplacement = true; PrepareClaims();
+            Emit("MeldResolved", new MeldResolvedEvent("nuki", seat, seat, -1, -1, [lastTile]), Hints());
             if (claims.Count == 0) { Interrupt(); Draw(seat, true, true); }
         }
         else Kan(seat, action);
@@ -218,13 +288,13 @@ public sealed partial class RiichiMatch : IMatch
         if (reach)
         {
             pendingRiichi = seat; p.DoubleReach = p.River.Count == 0 && !interrupted;
-            Emit("REACH", new() { ["who"] = Text(seat), ["step"] = "1" });
+            Emit("RiichiDeclared", new RiichiDeclaredEvent(seat));
         }
         bool tsumogiri = p.Drawn == tile;
-        Remove(p.Hand, tile); p.River.Add(tile); p.Drawn = -1; p.Forbidden.Clear();
+        Remove(p.Hand, tile); p.River.Add(tile); p.RiverHistory.Add(new RiverTile(tile, false, reach, tsumogiri));
+        p.Drawn = -1; p.Forbidden.Clear();
         lastActor = seat; lastTile = tile; claimKind = "discard"; PrepareClaims();
-        char code = "DEFG"[seat]; if (tsumogiri) code = char.ToLowerInvariant(code);
-        Emit(code + Text(tile), hints: Hints());
+        Emit("TileDiscarded", new TileDiscardedEvent(seat, tile, tsumogiri, reach), Hints());
         if (claims.Count == 0) ResolveClaims();
     }
     private void PrepareClaims()
@@ -234,15 +304,15 @@ public sealed partial class RiichiMatch : IMatch
         {
             if (s == lastActor) continue;
             Player p = Players[s]; List<MatchAction> options = [];
-            if (Value(s, lastTile, chankan: claimKind != "discard", closedRob: claimKind == "closed_kan").Han > 0) options.Add(new("ron"));
+            if (Value(s, lastTile, chankan: claimKind != "discard", closedRob: claimKind == "closed_kan").Han > 0) options.Add(new MatchAction("ron"));
             else if (claimKind == "discard" && evaluator.Waits(p.Hand, PlayerCount).Contains(kind)) p.TemporaryFuriten = true;
             if (claimKind == "discard" && !p.Riichi && live.Count > 0)
             {
                 int[] same = p.Hand.Where(t => t / 4 == kind).ToArray();
                 for (int i = 0; i < same.Length; ++i)
                     for (int j = i + 1; j < same.Length; ++j)
-                        if (p.Hand.Any(t => t / 4 != kind)) options.Add(new("pon", [same[i], same[j]]));
-                if (same.Length == 3 && replacements < Options.ReplacementLimit && KanCount < 4) options.Add(new("open_kan", same));
+                        if (p.Hand.Any(t => t / 4 != kind)) options.Add(new MatchAction("pon", [same[i], same[j]]));
+                if (same.Length == 3 && replacements < Options.ReplacementLimit && KanCount < 4) options.Add(new MatchAction("open_kan", same));
                 if (PlayerCount == 4 && s == (lastActor + 1) % PlayerCount && kind < 27)
                     for (int low = Math.Max(kind / 9 * 9, kind - 2); low <= Math.Min(kind, kind / 9 * 9 + 6); ++low)
                     {
@@ -250,10 +320,10 @@ public sealed partial class RiichiMatch : IMatch
                         foreach (int t in p.Hand.Where(t => t / 4 == need[0]))
                             foreach (int u in p.Hand.Where(t => t / 4 == need[1]))
                                 if (p.Hand.Any(v => v != t && v != u && !Kuikae(kind, low).Contains(v / 4)))
-                                    options.Add(new("chi", [Math.Min(t, u), Math.Max(t, u)]));
+                                    options.Add(new MatchAction("chi", [Math.Min(t, u), Math.Max(t, u)]));
                     }
             }
-            if (options.Count > 0) { options.Add(new("skip")); claims[s] = options; }
+            if (options.Count > 0) { options.Add(new MatchAction("skip")); claims[s] = options; }
         }
     }
     private Dictionary<int, int> Hints() => claims.ToDictionary(e => e.Key, e => e.Value.Aggregate(0,
@@ -271,7 +341,7 @@ public sealed partial class RiichiMatch : IMatch
         if (pendingRiichi >= 0)
         {
             int s = pendingRiichi; Players[s].Riichi = Players[s].Ippatsu = true; scores[s] -= 1000; ++Sticks;
-            Emit("REACH", new() { ["who"] = Text(s), ["step"] = "2" }); pendingRiichi = -1;
+            Emit("RiichiAccepted", new RiichiAcceptedEvent(s, [.. scores], Sticks)); pendingRiichi = -1;
         }
         while (pendingDora > 0) { Flip(); --pendingDora; }
         if (Players.Take(PlayerCount).All(p => p.Riichi)) { EndDraw("reach4"); return; }
@@ -290,6 +360,8 @@ public sealed partial class RiichiMatch : IMatch
     {
         Player p = Players[seat]; foreach (int t in action.Tiles) Remove(p.Hand, t);
         Players[lastActor].Called.Add(lastTile);
+        var river = Players[lastActor].RiverHistory;
+        if (river.Count > 0 && river[^1].TileId == lastTile) river[^1] = river[^1] with { Claimed = true };
         Meld meld = new() { Kind = action.Kind, Tiles = action.Tiles.Append(lastTile).Order().ToList(), Who = seat, Source = lastActor, Called = lastTile };
         p.Melds.Add(meld); Interrupt();
         if (meld.Opened && meld.Kind != "chi")
@@ -300,7 +372,8 @@ public sealed partial class RiichiMatch : IMatch
         }
         Turn = seat; Phase = "turn"; rinshan = false; p.Drawn = -1;
         p.Forbidden = action.Kind == "pon" ? [lastTile / 4] : action.Kind == "chi" ? Kuikae(lastTile / 4, meld.Tiles[0] / 4) : [];
-        Emit("N", new() { ["who"] = Text(seat), ["m"] = Text(meld.Encode()) });
+        if (action.Kind == "open_kan") pendingReplacement = true;
+        Emit("MeldResolved", new MeldResolvedEvent(meld.Kind, seat, meld.Source, meld.Called, meld.Added, [.. meld.Tiles]));
         if (action.Kind == "open_kan") { ++pendingDora; Draw(seat, true); }
     }
     private void Kan(int seat, MatchAction action)
@@ -308,7 +381,7 @@ public sealed partial class RiichiMatch : IMatch
         Player p = Players[seat]; Meld meld;
         if (action.Kind == "closed_kan")
         {
-            meld = new() { Kind = action.Kind, Tiles = [.. action.Tiles], Who = seat, Source = seat };
+            meld = new Meld { Kind = action.Kind, Tiles = [.. action.Tiles], Who = seat, Source = seat };
             foreach (int t in action.Tiles) Remove(p.Hand, t);
             p.Melds.Add(meld); lastTile = action.Tiles.Contains(p.Drawn) ? p.Drawn : action.Tiles[0];
         }
@@ -317,8 +390,8 @@ public sealed partial class RiichiMatch : IMatch
             lastTile = action.Tiles[0]; meld = p.Melds.Single(m => m.Kind == "pon" && m.Tiles[0] / 4 == lastTile / 4);
             meld.Kind = action.Kind; meld.Tiles.Add(lastTile); meld.Tiles.Sort(); meld.Added = lastTile; Remove(p.Hand, lastTile);
         }
-        p.Drawn = -1; lastActor = seat; claimKind = action.Kind; PrepareClaims();
-        Emit("N", new() { ["who"] = Text(seat), ["m"] = Text(meld.Encode()) }, Hints());
+        p.Drawn = -1; lastActor = seat; claimKind = action.Kind; pendingReplacement = true; PrepareClaims();
+        Emit("MeldResolved", new MeldResolvedEvent(meld.Kind, seat, meld.Source, meld.Called, meld.Added, [.. meld.Tiles]), Hints());
         kanFlip = action.Kind == "closed_kan"; if (claims.Count == 0) FinishKan();
     }
     private void FinishKan()
@@ -329,6 +402,6 @@ public sealed partial class RiichiMatch : IMatch
     private void Flip()
     {
         if (doraCount >= 5) throw new InvalidOperationException("Too many indicators");
-        ++doraCount; Emit("DORA", new() { ["hai"] = Text(Dora()[^1]) });
+        ++doraCount; Emit("DoraIndicatorRevealed", new DoraIndicatorRevealedEvent(Dora()[^1]));
     }
 }

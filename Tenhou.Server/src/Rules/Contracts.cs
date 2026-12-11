@@ -38,10 +38,10 @@ public sealed record MatchAction(string Kind, int[] Tiles)
 
 // Values are immutable after publication, except settlement can annotate its own
 // just-created events before Submit returns. No wire XML is generated in rules.
-public sealed record MatchEvent(string Kind, Dictionary<string, string> Data, Dictionary<int, int> Hints)
+public sealed record MatchEvent(string Kind, Dictionary<string, string> Data, Dictionary<int, int> Hints, object? Payload = null)
 {
-    public MatchEvent(string kind, Dictionary<string, string>? data = null)
-        : this(kind, data ?? [], []) { }
+    public MatchEvent(string kind, Dictionary<string, string>? data = null, object? payload = null)
+        : this(kind, data ?? [], [], payload) { }
 }
 
 public sealed record SettingChoice(string Value, string Label);

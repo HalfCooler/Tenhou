@@ -12,6 +12,8 @@ zlib DLL or network fetch is required during builds.
 - Source: https://github.com/mackron/miniaudio/releases/tag/0.11.21
 - `miniaudio.h` SHA-256: `6b2029714f8634c4d7c70cc042f45074e0565766113fc064f20cd27c986be9c9`
 
+`Tenhou.Client/vendor/nlohmann/` contains the unmodified nlohmann/json 3.12.0 single header. Its [MIT license](../../Tenhou.Client/vendor/nlohmann/LICENSE) is staged into `licenses/nlohmann-json-LICENSE.txt`. The header SHA-256 is `aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63`. [Upstream release](https://github.com/nlohmann/json/releases/tag/v3.12.0)
+
 `Tenhou.Client/assets/sources/mahjong_graphic/` contains unmodified transparent SVG flower faces (`mei`, `lan`, `zu`, `ju`, `chun`, `xia`, `qiu`, `dong`) from **mahjong_graphic** by lietxia, freely licensed for commercial and non-commercial use. The original [license](../../Tenhou.Client/assets/sources/mahjong_graphic/LICENSE) is retained beside the SVG masters and staged into `licenses/mahjong_graphic-LICENSE.txt`. PNG derivatives in `assets/images/variants/flowers/` are used for flower tile overlays.
 
 - Source: https://github.com/lietxia/mahjong_graphic

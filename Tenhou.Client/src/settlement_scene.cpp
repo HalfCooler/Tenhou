@@ -146,6 +146,10 @@ namespace tenhou {
                     meld_state.players[0].melds.push_back(std::move(meld));
                 }
                 for (const auto &public_meld: r.public_melds) {
+                    if (public_meld.kind == "nuki") {
+                        if (!public_meld.tiles.empty()) meld_state.players[0].nuki.push_back(public_meld.tiles.front());
+                        continue;
+                    }
                     ReplayMeld meld;
                     const auto &kind = public_meld.kind;
                     meld.kind = kind == "chi" ? MeldKind::Chi : kind == "pon" ? MeldKind::Pon : kind == "open_kan" ? MeldKind::OpenKan : kind == "closed_kan" ? MeldKind::ClosedKan : MeldKind::AddedKan;

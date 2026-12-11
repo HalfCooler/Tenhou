@@ -37,7 +37,7 @@ dotnet publish Tenhou.Server -c Release -r win-x64 --self-contained true -o buil
 ```
 
 - **匹配规则**：快捷练习为单真人 + 人机；好友房满员即开桌，否则等待 `matchWaitMs` 后补人机。队列不跨重启恢复。
-- **自建服务大厅**：客户端带 `--service-lobby` 连接时进入原版布局大厅，按会场 ID 与玩法掩码排队，满 3/4 真人开桌；`contests` 可配置大会（详见 [PROTOCOL.md](PROTOCOL.md#自建服务大厅)）。
+- **自建服务大厅**支持三／四麻真人预约、可配置大会、人机练习和好友房。新版客户端默认使用带长度分帧的 JSON 协议，旧客户端可继续通过同一端口使用 v1。 [新版协议](PLATFORM-PROTOCOL.md) · [旧版协议](PROTOCOL.md)
 
 ## 数据与状态
 

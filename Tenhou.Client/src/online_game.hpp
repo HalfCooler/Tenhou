@@ -5,6 +5,7 @@
 
 namespace tenhou {
     struct NetworkMessage;
+    struct TableEvent;
 
     struct OnlinePlayer {
         std::string name;
@@ -35,6 +36,7 @@ namespace tenhou {
         int total_hands = 0;
         unsigned type = 0;
         unsigned seat_mask = 15;
+        int viewer_seat = 0;
         bool open_hands = false;
         unsigned local_action_wait_ms = 0;
         std::vector<int> red_tiles{16, 52, 88};
@@ -51,10 +53,12 @@ namespace tenhou {
         static bool Handles(const std::string &tag);
 
         void Receive(const NetworkMessage &message); // Failure leaves the state unchanged.
+        void ReceiveStructured(const TableEvent &event); // Failure leaves the state unchanged.
         OnlineState state;
 
     private:
         void Apply(const NetworkMessage &message);
+        void ApplyStructured(const TableEvent &event);
 
         void Validate() const;
     };

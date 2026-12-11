@@ -18,11 +18,15 @@ namespace tenhou {
         bool native_service = false;
         bool official = false, auto_reconnect = false;
         bool origin_lobby = false;
+        bool platform_json = false;
+        std::string resume_token;
         std::string password, nickname;
         bool register_account = false;
         std::filesystem::path config_file;
         std::filesystem::path session_file;
     };
+
+    std::optional<ConnectionOptions> SavedPlatformConnection(const std::filesystem::path &config_file);
 
     class NetworkClient {
     public:
@@ -40,6 +44,8 @@ namespace tenhou {
         void Connect(const ConnectionOptions &options) const;
 
         void Disconnect() const;
+        bool Logout() const;
+        void SwitchLobbyPanel(bool practice) const;
 
         void Reconnect(const ConnectionOptions &options) const;
 

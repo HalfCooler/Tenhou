@@ -67,6 +67,10 @@ namespace tenhou {
                     options.service_lobby = true;
                     continue;
                 }
+                if (name == L"--legacy-service") {
+                    options.legacy_service = true;
+                    continue;
+                }
                 if (name == L"--width" || name == L"--height") {
                     if (++i >= count) throw std::runtime_error("启动参数缺少数值");
                     const int v = std::stoi(arguments.get()[i]);
@@ -172,7 +176,7 @@ namespace tenhou {
         const auto text = line.str();
         log_.write(text.data(), static_cast<std::streamsize>(text.size()));
         log_bytes_ += text.size();
-        if (message.rfind("ERROR", 0) == 0 || message.rfind("START", 0) == 0 ||
+        if (message.rfind("ERROR", 0) == 0 || message.rfind("START", 0) == 0 || message.rfind("VIEW ", 0) == 0 ||
             message.rfind("EXIT", 0) == 0 || message.find("ERROR") != std::string::npos) {
             log_.flush();
         }
@@ -298,6 +302,7 @@ namespace tenhou {
                     case OfflineLobbyView::Action::RoomConfirmed:
                         lobby_->SetOfflineLobbyMusic(offline_lobby_->contest());
                         break;
+                    case OfflineLobbyView::Action::PracticeAndFriendRooms: break;
                 }
             }, [this](const std::string &message) { Log(message); });
         }
@@ -309,9 +314,11 @@ namespace tenhou {
                 PostMessageW(window_, WM_APP + 28, 0, 0);
             }
             if (view_ != "welcome") return;
-            if ((s.native_service || s.official) &&
+            const bool ready = s.platform_json ? (!s.recovering && (s.phase == LobbyPhase::Lobby ||
+                s.phase == LobbyPhase::Game || s.phase == LobbyPhase::MatchComplete)) :
                 (s.phase == LobbyPhase::Lobby || (s.phase == LobbyPhase::AwaitRecovery && s.game.started) ||
-                 s.phase == LobbyPhase::Game)) {
+                 s.phase == LobbyPhase::Game);
+            if ((s.native_service || s.official) && ready) {
                 welcome_->ClearPassword();
                 welcome_->SetLoginState(false, L"服务已确认登录");
                 SetView("lobby");
@@ -348,6 +355,12 @@ namespace tenhou {
         ShowWindow(window_, effective_show);
         if (start_fullscreen_) SetFullscreen(true);
         UpdateWindow(window_);
+        if (view_ == "welcome" && !options_.legacy_service) {
+            if (const auto saved = SavedPlatformConnection(config_path_)) {
+                welcome_->SetLoginState(true, L"正在恢复上一次第三方会话...");
+                lobby_->Login(*saved);
+            }
+        }
         MSG message{};
         BOOL result;
         while ((result = MotionTimer::GetMessage(&message)) > 0) {
@@ -609,7 +622,8 @@ namespace tenhou {
         connection.register_account = register_account;
         connection.config_file = config_path_;
         connection.native_service = !connection.official;
-        connection.origin_lobby = connection.official || options_.service_lobby;
+        connection.platform_json = connection.native_service && !options_.legacy_service;
+        connection.origin_lobby = connection.official || connection.platform_json || options_.service_lobby;
         connection.interactive_games = true;
         connection.match_games = true;
         connection.recover_games = true;

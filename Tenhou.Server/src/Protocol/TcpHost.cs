@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -24,17 +25,31 @@ public sealed class Peer
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly TcpClient client;
-    private readonly Channel<byte[]> output = Channel.CreateBounded<byte[]>(128);
+    private readonly Channel<byte[]> output = Channel.CreateBounded<byte[]>(512);
     private int queuedBytes;
     public long Id { get; }
     public string Token { get; set; } = "";
     public string Login { get; set; } = "";
     public bool Hello { get; set; }
     public bool Presentation { get; set; }
+    public bool Modern { get; private set; }
     public Peer(long id, TcpClient client) { Id = id; this.client = client; client.NoDelay = true; }
     public void Send(string text)
     {
-        byte[] bytes = Utf8.GetBytes(text + '\0');
+        if (Modern) { SendJson(PlatformWire.FromEvent(text)); return; }
+        Enqueue(Utf8.GetBytes(text + '\0'));
+    }
+    public void SendJson(string text)
+    {
+        int length = Utf8.GetByteCount(text);
+        if (length is < 1 or > Wire.MaximumFrameBytes) { Abort(); return; }
+        byte[] bytes = new byte[length + sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(bytes, length);
+        Utf8.GetBytes(text.AsSpan(), bytes.AsSpan(sizeof(int)));
+        Enqueue(bytes);
+    }
+    private void Enqueue(byte[] bytes)
+    {
         if (Interlocked.Add(ref queuedBytes, bytes.Length) > 512 * 1024 || !output.Writer.TryWrite(bytes))
         { Interlocked.Add(ref queuedBytes, -bytes.Length); Abort(); }
     }
@@ -48,6 +63,9 @@ public sealed class Peer
         {
             await input.WriteAsync(new ClientJoined(this), lifetime.Token);
             using MemoryStream frame = new(); byte[] buffer = new byte[8192];
+            byte[] lengthBytes = new byte[sizeof(int)];
+            int lengthRead = 0, remaining = 0;
+            bool protocolSelected = false;
             long window = Environment.TickCount64, frameStart = 0; int count = 0;
             while (!lifetime.IsCancellationRequested)
             {
@@ -58,9 +76,31 @@ public sealed class Peer
                 for (int i = 0; i < received; ++i)
                 {
                     long now = Environment.TickCount64;
-                    if (frame.Length == 0) frameStart = now;
+                    if (!protocolSelected)
+                    {
+                        Modern = buffer[i] == 0;
+                        protocolSelected = true;
+                    }
+                    if (frame.Length == 0 && lengthRead == 0) frameStart = now;
                     if (now - frameStart > 10000) throw new InvalidDataException("Frame timeout");
-                    if (buffer[i] != 0)
+                    if (Modern)
+                    {
+                        if (lengthRead < lengthBytes.Length)
+                        {
+                            lengthBytes[lengthRead++] = buffer[i];
+                            if (lengthRead == lengthBytes.Length)
+                            {
+                                remaining = BinaryPrimitives.ReadInt32BigEndian(lengthBytes);
+                                if (remaining is < 1 or > Wire.MaximumFrameBytes)
+                                    throw new InvalidDataException("Invalid frame length");
+                            }
+                            continue;
+                        }
+                        frame.WriteByte(buffer[i]);
+                        if (--remaining != 0) continue;
+                        lengthRead = 0;
+                    }
+                    else if (buffer[i] != 0)
                     {
                         if (frame.Length >= Wire.MaximumFrameBytes) throw new InvalidDataException("Frame too large");
                         frame.WriteByte(buffer[i]); continue;

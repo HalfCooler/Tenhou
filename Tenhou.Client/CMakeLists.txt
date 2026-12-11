@@ -53,12 +53,13 @@ target_include_directories(tenhou_table PUBLIC src)
 target_compile_options(tenhou_table PRIVATE /W4 /WX /utf-8 /EHsc)
 target_link_libraries(tenhou_table PUBLIC tenhou_resources tenhou_replay tenhou_text miniaudio_impl ole32 gdiplus d3d11 dxgi d2d1 dwrite dxguid)
 add_library(tenhou_network STATIC src/network_protocol_wire.cpp src/network_protocol.cpp src/network_protocol_lobby.cpp
-        src/network_client.cpp src/online_game.cpp src/online_actions.cpp src/replay_archive.cpp
+        src/network_client.cpp src/platform_wire.cpp src/online_game.cpp src/online_actions.cpp src/replay_archive.cpp
         src/offline_lobby.cpp src/variant_state.cpp)
 target_include_directories(tenhou_network PUBLIC src)
+target_include_directories(tenhou_network SYSTEM PRIVATE vendor)
 target_compile_definitions(tenhou_network PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(tenhou_network PRIVATE /W4 /WX /utf-8 /EHsc)
-target_link_libraries(tenhou_network PUBLIC tenhou_resources tenhou_replay ws2_32 user32)
+target_link_libraries(tenhou_network PUBLIC tenhou_resources tenhou_replay ws2_32 user32 crypt32)
 add_library(tenhou_presenter STATIC src/tile_geometry.cpp src/wall_geometry.cpp src/replay_effects.cpp
         src/action_selection_scene.cpp src/hand_projection.cpp src/settlement_sequencer.cpp
         src/replay_sequencer.cpp src/online_sequencer.cpp src/table_render_frame.cpp
@@ -83,6 +84,8 @@ add_custom_target(tenhou_assets
             "${TENHOU_OUTPUT_DIRECTORY}/licenses/zlib-LICENSE.txt"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/vendor/miniaudio/LICENSE"
             "${TENHOU_OUTPUT_DIRECTORY}/licenses/miniaudio-LICENSE.txt"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann/LICENSE"
+            "${TENHOU_OUTPUT_DIRECTORY}/licenses/nlohmann-json-LICENSE.txt"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/assets/sources/mahjong_graphic/LICENSE"
             "${TENHOU_OUTPUT_DIRECTORY}/licenses/mahjong_graphic-LICENSE.txt"
         VERBATIM)
@@ -90,6 +93,7 @@ add_dependencies(tenhou_rebuild tenhou_assets)
 install(TARGETS tenhou_rebuild RUNTIME DESTINATION client)
 install(FILES vendor/zlib/LICENSE DESTINATION client/licenses RENAME zlib-LICENSE.txt)
 install(FILES vendor/miniaudio/LICENSE DESTINATION client/licenses RENAME miniaudio-LICENSE.txt)
+install(FILES vendor/nlohmann/LICENSE DESTINATION client/licenses RENAME nlohmann-json-LICENSE.txt)
 install(FILES assets/sources/mahjong_graphic/LICENSE DESTINATION client/licenses RENAME mahjong_graphic-LICENSE.txt)
 
 # Test source ownership stays with the corresponding test project.

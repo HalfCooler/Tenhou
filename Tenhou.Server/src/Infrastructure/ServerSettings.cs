@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Text.Json;
@@ -20,12 +21,12 @@ public sealed record ServerSettings
     public ContestSettings[] Contests { get; init; } = [];
     public QueueSettings[] Queues { get; init; } =
     [
-        new(101, "立直 四人 东风", "riichi", new() { ["match_type"] = "standard4", ["length"] = "east" }),
-        new(102, "立直 四人 半庄", "riichi", new() { ["match_type"] = "standard4", ["length"] = "south" }),
-        new(103, "立直 三人 东风", "riichi", new() { ["match_type"] = "standard3", ["length"] = "east" }),
-        new(104, "立直 三人 半庄", "riichi", new() { ["match_type"] = "standard3", ["length"] = "south" }),
-        new(201, "四川 血战到底", "sichuan-bloodbattle", new()),
-        new(301, "国标麻将", "guobiao", new())
+        new(101, "立直 四人 东风", "riichi", new Dictionary<string, string> { ["match_type"] = "standard4", ["length"] = "east" }),
+        new(102, "立直 四人 半庄", "riichi", new Dictionary<string, string> { ["match_type"] = "standard4", ["length"] = "south" }),
+        new(103, "立直 三人 东风", "riichi", new Dictionary<string, string> { ["match_type"] = "standard3", ["length"] = "east" }),
+        new(104, "立直 三人 半庄", "riichi", new Dictionary<string, string> { ["match_type"] = "standard3", ["length"] = "south" }),
+        new(201, "四川 血战到底", "sichuan-bloodbattle", new Dictionary<string, string>()),
+        new(301, "国标麻将", "guobiao", new Dictionary<string, string>())
     ];
     public static JsonSerializerOptions Json { get; } = new()
     {

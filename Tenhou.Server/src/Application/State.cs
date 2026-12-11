@@ -29,7 +29,7 @@ public sealed class Account
         if (string.IsNullOrWhiteSpace(nickname) || Encoding.UTF8.GetByteCount(nickname) > 48 || nickname.Any(char.IsControl))
             throw new ArgumentException("昵称不能为空，最多48个UTF-8字节且不能含控制字符");
         byte[] salt = RandomNumberGenerator.GetBytes(32);
-        return new() { Id = NormalizeId(id), Nickname = nickname, Salt = Convert.ToHexString(salt),
+        return new Account { Id = NormalizeId(id), Nickname = nickname, Salt = Convert.ToHexString(salt),
             PasswordHash = Convert.ToHexString(Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, 210000, HashAlgorithmName.SHA256, 32)) };
     }
     public bool Verify(string password)
@@ -67,6 +67,8 @@ public sealed class Rank
 public sealed class Session
 {
     public string Token { get; set; } = "";
+    public string ResumeTokenHash { get; set; } = "";
+    public bool PracticePanel { get; set; }
     public string Account { get; set; } = "";
     public string Gender { get; set; } = "M";
     public string Table { get; set; } = "";
@@ -95,6 +97,7 @@ public sealed class TableRecord
     public List<string> Humans { get; set; } = [];
     public List<MatchCommand> Commands { get; set; } = [];
     public string Stage { get; set; } = "gok";
+    public bool StructuredRiichi { get; set; }
     public bool Ranked { get; set; }
     public string OriginLobby { get; set; } = "";
     public int ReservationType { get; set; }

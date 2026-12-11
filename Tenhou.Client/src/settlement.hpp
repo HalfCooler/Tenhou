@@ -7,6 +7,8 @@
 
 namespace tenhou {
     struct ReplayState;
+    struct StructuredWinSettlement;
+    struct StructuredDrawSettlement;
 
     struct SettlementYaku {
         int id = 0, han = 0;
@@ -70,6 +72,10 @@ namespace tenhou {
 
     void AppendSettlement(SettlementState &state, const std::string &tag,
                           const std::map<std::string, std::string> &attributes, unsigned seat_mask = 15);
+    void AppendStructuredWin(SettlementState &state, const StructuredWinSettlement &win,
+                             int viewer_seat, unsigned seat_mask = 15);
+    void AppendStructuredDraw(SettlementState &state, const StructuredDrawSettlement &draw,
+                              int viewer_seat, unsigned seat_mask = 15);
 
     void ValidateSettlementDisclosure(const SettlementReceipt &receipt, const ReplayState &table);
 

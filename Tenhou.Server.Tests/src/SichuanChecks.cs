@@ -34,18 +34,18 @@ internal static class SichuanChecks
         => typeof(SichuanMatch).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(match, args);
     private static SichuanMatch New(Dictionary<string, string>? options = null)
     {
-        SichuanMatch match = (SichuanMatch)new SichuanRuleSet().Create(options ?? new(), new Random(13));
+        SichuanMatch match = (SichuanMatch)new SichuanRuleSet().Create(options ?? new Dictionary<string, string>(), new Random(13));
         Set(match, "HandNumber", 3); match.Start(); return match; // Fourth hand deliberately has no exchange.
     }
     private static SichuanValue Value(string hand, params string[] melds)
     {
-        SichuanMatch match = New(new() { ["fan_cap"] = "0" }); VariantPlayer player = match.Players[0];
+        SichuanMatch match = New(new Dictionary<string, string> { ["fan_cap"] = "0" }); VariantPlayer player = match.Players[0];
         int[] used = new int[27]; int Physical(int k) => k * 4 + used[k]++;
         player.Hand.Clear(); player.Hand.AddRange(Kinds(hand).Select(Physical));
         foreach (string text in melds)
         {
             int[] tiles = Kinds(text).Select(Physical).ToArray();
-            player.Melds.Add(new(tiles.Length == 4 ? "closed_kan" : "pon", tiles, 0, 1));
+            player.Melds.Add(new TileSet(tiles.Length == 4 ? "closed_kan" : "pon", tiles, 0, 1));
         }
         player.MissingSuit = Enumerable.Range(0, 3).First(s => player.Hand.Concat(player.Melds.SelectMany(m => m.Tiles)).All(t => t / 36 != s));
         return match.Score(0, player.Hand[^1], true, false) ?? throw new Exception("Fixture did not win: " + hand);
@@ -67,12 +67,12 @@ internal static class SichuanChecks
         Queue<int> remaining = new(Enumerable.Range(0, 108).Where(t => !occupied.Contains(t)));
         foreach (List<int> hand in hands) { Check(hand.Count <= 13, "Oversize rig"); while (hand.Count < 13) hand.Add(remaining.Dequeue()); }
         int[] wall = Enumerable.Range(0, 13).SelectMany(i => hands.Select(h => h[i])).Concat(first).Concat(remaining).ToArray();
-        SichuanMatch match = (SichuanMatch)new SichuanRuleSet().Create(options ?? new(), new Random(3));
+        SichuanMatch match = (SichuanMatch)new SichuanRuleSet().Create(options ?? new Dictionary<string, string>(), new Random(3));
         Set(match, "HandNumber", 3); match.Start(wall);
         for (int seat = 0; seat < 4; ++seat)
         {
             int missing = Enumerable.Range(0, 3).OrderBy(s => match.Players[seat].Hand.Count(t => t / 36 == s)).First();
-            match.Submit(seat, new("dingque", [missing]));
+            match.Submit(seat, new MatchAction("dingque", [missing]));
         }
         Set(match, "Interrupted", true); return match;
     }
@@ -107,10 +107,10 @@ internal static class SichuanChecks
         int[] copies = match.Players[0].Hand.Where(t => t / 4 == 0).ToArray();
         int unowned = Enumerable.Range(0, 108).First(t => !match.Players[0].Hand.Contains(t));
         bool rejected = false;
-        try { match.Submit(0, new("discard", [unowned])); } catch (ArgumentException) { rejected = true; }
+        try { match.Submit(0, new MatchAction("discard", [unowned])); } catch (ArgumentException) { rejected = true; }
         Check(rejected, "Unowned physical discard was accepted");
         Check(copies.Length == 2 && copies.All(t => match.GetActions(0).Any(a => a.Kind == "discard" && a.Tiles.SequenceEqual([t]))), "Physical discard copies were merged");
-        int chosen = copies[1]; match.Submit(0, new("discard", [chosen]));
+        int chosen = copies[1]; match.Submit(0, new MatchAction("discard", [chosen]));
         Check(!match.Players[0].Hand.Contains(chosen) && match.Players[0].Hand.Contains(copies[0]), "Wrong physical copy consumed");
         string projected = new Tenhou.Server.Protocol.VariantPresentation(new SichuanRuleSet().Normalize(new Dictionary<string, string>())).Project(match.Events[^1], 1, 2);
         var state = Tenhou.Server.Protocol.Wire.Parse(projected);
@@ -140,7 +140,7 @@ internal static class SichuanChecks
         Fan("11112233445566m", 6, "清龙七对");
         Fan("11112222334455m", 7, "根×1");
         Fan("55p", 4, "根×1", "1111m", "222m", "333p", "444p");
-        SichuanMatch match = Rig(["123456789m2345p", "", "", ""], "5p", new() { ["fan_cap"] = "0" });
+        SichuanMatch match = Rig(["123456789m2345p", "", "", ""], "5p", new Dictionary<string, string> { ["fan_cap"] = "0" });
         Set(match, "Interrupted", false);
         Check(match.Score(0, match.Players[0].Drawn, true)?.Patterns.Contains("天和") == true, "Heavenly hand missing");
         Check(match.Score(0, match.Players[0].Drawn, true)?.Fan == 6, "Heavenly hand wrong tier");
@@ -152,7 +152,7 @@ internal static class SichuanChecks
         Check(match.Score(1, 0, true)?.Patterns.Contains("地和") == true, "Earthly hand missing");
         match.Players[1].River.Add(107);
         Check(match.Score(1, 0, true)?.Patterns.Contains("地和") == false, "Earthly hand repeated after discard");
-        ReadyHand(match, 0, "23456789m11p"); match.Players[0].Melds.Add(new("closed_kan", [0, 1, 2, 3], 0, 0));
+        ReadyHand(match, 0, "23456789m11p"); match.Players[0].Melds.Add(new TileSet("closed_kan", [0, 1, 2, 3], 0, 0));
         Check(match.Score(0, 0, false, false) is null, "Virtual fifth-copy wait accepted");
         Console.WriteLine("PASS Sichuan fan tiers, corrected pure outside hand, roots, decomposition, heavenly/earthly and replacement bonuses");
     }
@@ -160,7 +160,7 @@ internal static class SichuanChecks
     {
         SichuanMatch match = Rig(["123456789m2345p", "123456789s2345m", "111222p666777s8p", ""], "5p5m8p");
         Check(match.Scores.All(p => p == 50000), "Starting points changed");
-        match.Submit(0, new("tsumo"));
+        match.Submit(0, new MatchAction("tsumo"));
         Check(match.Events[^1].Data["receipt0_pattern_values"] == "1" && match.Events[^1].Data["receipt0_points"] == "1000",
             "Winning receipt lost the pattern value or per-payer payment");
         string fixtureDirectory = Path.Combine(AppContext.BaseDirectory, "ui-fixtures"); Directory.CreateDirectory(fixtureDirectory);
@@ -170,13 +170,13 @@ internal static class SichuanChecks
             new Protocol.VariantPresentation(new SichuanRuleSet().Normalize(new Dictionary<string, string>())).Project(match.Events[^1], 0, 1)]);
         Check(match.Turn == 1 && match.Players[0].Wins == 1 && match.GetActions(0).Count == 0 && !match.HandEnded, "Winner did not retire");
         Check(match.Scores.SequenceEqual(new[] { 53000, 49000, 49000, 49000 }), "Self draw base payment differs from ron");
-        match.Submit(1, new("tsumo"));
+        match.Submit(1, new MatchAction("tsumo"));
         Check(match.Scores[0] == 53000 && match.Turn == 2, "Retired player paid or drew again");
-        match.Submit(2, new("tsumo")); match.Validate();
+        match.Submit(2, new MatchAction("tsumo")); match.Validate();
         Check(match.HandEnded && match.Scores.SequenceEqual(new[] { 53000, 51000, 50000, 46000 }), "Three winners did not finish with active-only payments");
         match.Start(); Check(match.Dealer == 0 && match.HandNumber == 5, "First winner did not retain dealer");
         SichuanMatch skip = Rig(["123456789m2345p", "", "", ""], "5p");
-        skip.Submit(0, new("tsumo"));
+        skip.Submit(0, new MatchAction("tsumo"));
         for (int turn = 1; turn <= 3; ++turn)
         {
             int seat = skip.Turn; Check(seat != 0, "Retired seat regained a turn");
@@ -189,7 +189,7 @@ internal static class SichuanChecks
     {
         SichuanMatch match = Rig(["", "123456789m2345p", "234567m1237895p", ""], "5p");
         int tile = match.Players[0].Drawn; match.Players[0].MissingSuit = 2;
-        match.Submit(0, new("discard", [tile]));
+        match.Submit(0, new MatchAction("discard", [tile]));
         Check(match.GetActions(1).Any(a => a.Kind == "ron") && match.GetActions(2).Any(a => a.Kind == "ron"), "Multiple ron fixture failed");
         Responses(match, 1, 2); match.Validate();
         Check(match.Players[1].Wins == 1 && match.Players[2].Wins == 0 && match.Turn == 2, "Counterclockwise head bump failed");
@@ -198,13 +198,13 @@ internal static class SichuanChecks
         SichuanMatch robbed = Rig(["111234567m2345p", "23m123456789p55m", "", ""], "1m");
         VariantPlayer actor = robbed.Players[0];
         int[] pon = actor.Hand.Where(t => t / 4 == 0 && t != actor.Drawn).ToArray();
-        foreach (int t in pon) actor.Hand.Remove(t); actor.Melds.Add(new("pon", pon, 0, 3));
-        robbed.Submit(0, new("added_kan", [actor.Drawn])); Responses(robbed, 1); robbed.Validate();
+        foreach (int t in pon) actor.Hand.Remove(t); actor.Melds.Add(new TileSet("pon", pon, 0, 3));
+        robbed.Submit(0, new MatchAction("added_kan", [actor.Drawn])); Responses(robbed, 1); robbed.Validate();
         Check(robbed.Players[1].Wins == 1 && actor.Melds[0].Kind == "pon" && robbed.Scores[0] == 48000 && robbed.Scores[1] == 52000,
             "Robbed added kong paid tax, completed, or missed its bonus");
         SichuanMatch afterKong = Rig(["111234567m2345p", "123456s123789p9s", "", ""], "1m");
         afterKong.Submit(0, afterKong.GetActions(0).First(a => a.Kind == "closed_kan"));
-        afterKong.Submit(0, new("discard", [afterKong.Players[0].Drawn])); Responses(afterKong, 1); afterKong.Validate();
+        afterKong.Submit(0, new MatchAction("discard", [afterKong.Players[0].Drawn])); Responses(afterKong, 1); afterKong.Validate();
         Check(afterKong.Scores.SequenceEqual(new[] { 54000, 50000, 48000, 48000 }), "Kong-discard win missed bonus or transferred kong income");
         // A third win ends immediately and must not trigger any refund of that tax.
         afterKong.Players[2].Wins = 1;
@@ -222,7 +222,7 @@ internal static class SichuanChecks
             int[] expected = kind switch { "closed_kan" => [54000, 48000, 48000, 50000], "open_kan" => [52000, 48000, 50000, 50000], _ => [52000, 49000, 49000, 50000] };
             Check(tax.Scores.SequenceEqual(expected), "Wrong active-only tax: " + kind);
         }
-        SichuanMatch match = New(new() { ["fan_cap"] = "0" });
+        SichuanMatch match = New(new Dictionary<string, string> { ["fan_cap"] = "0" });
         ReadyHand(match, 0, "123456789m2345p"); // base wait: 1 fan, 1000
         ReadyHand(match, 1, "111222m3334445p"); // triplet wait: 2 fan, 2000
         ReadyHand(match, 2, "147m147p147s258m1p"); // pig
@@ -278,7 +278,7 @@ internal static class SichuanChecks
         List<int> wall = (List<int>)typeof(VariantMatch).GetField("Wall", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(optional)!;
         wall.RemoveRange(0, wall.Count - 3);
         Check(optional.GetActions(0).Any(a => a.Kind == "discard") && optional.GetActions(0).Any(a => a.Kind == "tsumo"), "Last four tiles force a win");
-        SichuanMatch flying = Rig(["111234567m2345p", "", "", ""], "1m", new() { ["bankruptcy"] = "1" });
+        SichuanMatch flying = Rig(["111234567m2345p", "", "", ""], "1m", new Dictionary<string, string> { ["bankruptcy"] = "1" });
         Set(flying, "Points", new int[] { 50000, 1000, 50000, 99000 }); // Tax takes seat 1 below zero.
         flying.Submit(0, flying.GetActions(0).First(a => a.Kind == "closed_kan")); flying.Validate();
         Check(flying.IsComplete, "Enabled bankruptcy did not finish");

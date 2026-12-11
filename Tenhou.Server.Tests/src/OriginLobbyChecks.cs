@@ -38,9 +38,9 @@ internal static partial class Program
             Port = port, DataDirectory = directory, MatchWaitMs = 0,
             Contests =
             [
-                new("C00112233", "报名大会", 0x11, now.AddSeconds(-1), now.AddMinutes(10), JoinFee: 10),
-                new("C00223344", "限时大会", 0x19, now.AddSeconds(10), now.AddSeconds(40)),
-                new("C00334455", "会员大会", 0x1, now.AddSeconds(-1), now.AddMinutes(10), PremiumOnly: true)
+                new ContestSettings("C00112233", "报名大会", 0x11, now.AddSeconds(-1), now.AddMinutes(10), JoinFee: 10),
+                new ContestSettings("C00223344", "限时大会", 0x19, now.AddSeconds(10), now.AddSeconds(40)),
+                new ContestSettings("C00334455", "会员大会", 0x1, now.AddSeconds(-1), now.AddMinutes(10), PremiumOnly: true)
             ]
         };
         var registry = Registries();
@@ -223,7 +223,7 @@ internal static partial class Program
         {
             string id = "origin_completed" + seat, token = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
             state.Accounts.Add(Account.Create(id, id, "test-password"));
-            state.Sessions.Add(new() { Token = token, Account = id, Table = table.Id, OriginLobby = table.OriginLobby });
+            state.Sessions.Add(new Session { Token = token, Account = id, Table = table.Id, OriginLobby = table.OriginLobby });
             table.Humans.Add(token);
         }
         var match = new RiichiMatch(options, new Random(1));
@@ -232,12 +232,12 @@ internal static partial class Program
             if (match.HandEnded || table.Commands.Count == 0)
             {
                 match.Start();
-                table.Commands.Add(new("start", Wall: match.Walls[^1]));
+                table.Commands.Add(new MatchCommand("start", Wall: match.Walls[^1]));
             }
             int seat = Enumerable.Range(0, match.PlayerCount).First(s => match.GetActions(s).Count > 0);
             MatchAction action = match.ChooseBotAction(seat);
             match.Submit(seat, action);
-            table.Commands.Add(new("action", seat, action));
+            table.Commands.Add(new MatchCommand("action", seat, action));
         }
         Check(match.IsComplete, "Could not generate a completed contest fixture");
         MatchCommand final = table.Commands[^1];

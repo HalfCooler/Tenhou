@@ -1,5 +1,6 @@
 #include "network_protocol_internal.hpp"
 #include "monotonic_clock.hpp"
+#include "platform_wire.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -529,7 +530,10 @@ namespace tenhou {
             snapshot.phase = LobbyPhase::Cancelling;
         } else if (command == "return") {
             if (snapshot.phase != LobbyPhase::MatchComplete || !snapshot.game.complete) Fail("Match is not complete");
-            if (snapshot.origin_lobby) {
+            if (snapshot.structured_riichi) {
+                replies = {EncodePlatformBarrier("AcknowledgeMatchResult", snapshot.exit_table)};
+                snapshot.target_lobby = snapshot.origin_lobby ? snapshot.lobby : roomName(room_);
+            } else if (snapshot.origin_lobby) {
                 replies = {"<BYE />"};
                 snapshot.target_lobby = snapshot.lobby;
             } else {

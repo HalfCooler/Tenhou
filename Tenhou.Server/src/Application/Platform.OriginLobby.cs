@@ -32,7 +32,7 @@ public sealed partial class Platform
         foreach (var (type, slot, stride) in slots)
         {
             bool three = (type & 0x10) != 0;
-            result.Add(type | tiers[tier], new(slot + tier * stride, tier, new RiichiOptions
+            result.Add(type | tiers[tier], new RankedRule(slot + tier * stride, tier, new RiichiOptions
             {
                 MatchType = three ? "standard3" : "standard4",
                 Length = (type & 8) != 0 ? "south" : "east",
@@ -238,7 +238,7 @@ public sealed partial class Platform
                 Session[] seats = waiting.Skip(offset).Where(s => s.Table.Length == 0).Take(options.Players).ToArray();
                 if (seats.Length < options.Players) break;
                 offset = Array.IndexOf(waiting, seats[^1], offset) + 1;
-                Table table = CreateTable(new()
+                Table table = CreateTable(new TableRecord
                 {
                     Id = Guid.NewGuid().ToString("N"), Rule = "riichi", RuleVersion = rules.Get("riichi").Descriptor.Version,
                     Options = options.ToSettings(), Humans = seats.Select(s => s.Token).ToList(),

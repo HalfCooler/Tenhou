@@ -37,16 +37,16 @@ public static class TileMath
             if (k == -1) { output.Add([.. path]); return; }
             if (c[k] >= 3)
             {
-                c[k] -= 3; path.Add(new(k)); Search(path); path.RemoveAt(path.Count - 1); c[k] += 3;
+                c[k] -= 3; path.Add(new ShapeBlock(k)); Search(path); path.RemoveAt(path.Count - 1); c[k] += 3;
             }
             if (k < 27 && k % 9 < 7 && c[k + 1] > 0 && c[k + 2] > 0)
             {
-                --c[k]; --c[k + 1]; --c[k + 2]; path.Add(new(k, Chow: true)); Search(path); path.RemoveAt(path.Count - 1);
+                --c[k]; --c[k + 1]; --c[k + 2]; path.Add(new ShapeBlock(k, Chow: true)); Search(path); path.RemoveAt(path.Count - 1);
                 ++c[k]; ++c[k + 1]; ++c[k + 2];
             }
         }
         for (int pair = 0; pair < 34; ++pair)
-            if (c[pair] >= 2) { c[pair] -= 2; Search([new(pair, 2)]); c[pair] += 2; }
+            if (c[pair] >= 2) { c[pair] -= 2; Search([new ShapeBlock(pair, 2)]); c[pair] += 2; }
         return output;
     }
     public static bool SevenPairs(int[] c) => c.Sum() == 14 && c.All(n => n % 2 == 0);

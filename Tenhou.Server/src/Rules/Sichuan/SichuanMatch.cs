@@ -45,11 +45,11 @@ public sealed class SichuanMatch : VariantMatch
             {
                 int[] ts = suit.ToArray();
                 for (int i = 0; i < ts.Length; ++i) for (int j = i + 1; j < ts.Length; ++j) for (int k = j + 1; k < ts.Length; ++k)
-                    actions.Add(new("exchange", [ts[i], ts[j], ts[k]]));
+                    actions.Add(new MatchAction("exchange", [ts[i], ts[j], ts[k]]));
             }
             return actions;
         }
-        if (Phase == "missing") return Players[seat].MissingSuit >= 0 ? [] : [new("dingque", [0]), new("dingque", [1]), new("dingque", [2])];
+        if (Phase == "missing") return Players[seat].MissingSuit >= 0 ? [] : [new MatchAction("dingque", [0]), new MatchAction("dingque", [1]), new MatchAction("dingque", [2])];
         return null;
     }
     protected override void SpecialSubmit(int seat, MatchAction action)
@@ -121,7 +121,7 @@ public sealed class SichuanMatch : VariantMatch
             if (!selfDrawn && ClaimKind == "added_kan") { ++fan; patterns.Add("抢杠"); patternValues.Add(1); }
             if (!selfDrawn && lastKongSeat == LastActor && ClaimKind == "discard") { ++fan; patterns.Add("杠上炮"); patternValues.Add(1); }
         }
-        return new(Capped(fan), patterns.ToArray()) { PatternValues = patternValues.ToArray() };
+        return new SichuanValue(Capped(fan), patterns.ToArray()) { PatternValues = patternValues.ToArray() };
     }
     protected override bool CanWin(int seat, int tile, bool selfDrawn, bool aboutKong) => Participating(seat) && Score(seat, tile, selfDrawn) is not null;
     protected override void Win(int[] winners, int source, bool selfDrawn)

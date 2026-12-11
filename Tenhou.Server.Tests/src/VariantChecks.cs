@@ -40,7 +40,7 @@ internal static class VariantChecks
             {
                 string[] parts = m.Groups[1].Value.Split(','); int[] kinds = Kinds(parts[0]); int offer = parts.Length > 1 ? int.Parse(parts[1]) : 0;
                 string kind = kinds.Length == 4 ? (offer == 0 ? "closed_kan" : "open_kan") : kinds.Distinct().Count() == 1 ? "pon" : "chi";
-                melds.Add(new(kind, kinds.Select(Physical).ToArray(), 0, offer));
+                melds.Add(new TileSet(kind, kinds.Select(Physical).ToArray(), 0, offer));
             }
             int[] hand = Kinds(Regex.Replace(raw, @"\[[^\]]+\]", "")).Select(Physical).ToArray();
             string flags = segments.Length > 1 ? segments[1] : "EE0000";
@@ -63,7 +63,7 @@ internal static class VariantChecks
         foreach (IRuleSet rule in new IRuleSet[] { new SichuanRuleSet(), new GuobiaoRuleSet() })
             for (int seed = 0; seed < 4; ++seed)
             {
-                Dictionary<string, string> options = rule is SichuanRuleSet ? new() : new() { ["hands"] = "1" };
+                Dictionary<string, string> options = rule is SichuanRuleSet ? new Dictionary<string, string>() : new Dictionary<string, string> { ["hands"] = "1" };
                 IMatch match = rule.Create(options, new Random(seed)), replay = rule.Create(options, new Random(seed + 200));
                 match.Start(); replay.Start(match.Walls[0]); int commands = 0;
                 VariantMatch opening = (VariantMatch)match;

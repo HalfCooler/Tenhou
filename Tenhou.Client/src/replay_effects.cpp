@@ -581,6 +581,10 @@ namespace tenhou {
         switch (event.kind) {
             case ReplayEventKind::Init: {
                 // START is the match opening (East 1, zero honba), not each new hand.
+                if (event.attributes.count("round_index") && event.attributes.count("honba")) {
+                    return event.attributes.at("round_index") == "0" && event.attributes.at("honba") == "0"
+                        ? std::vector<unsigned>{112} : std::vector<unsigned>{};
+                }
                 std::istringstream seed(event.attributes.at("seed"));
                 int round = -1, honba = -1;
                 char comma = 0;
@@ -590,8 +594,9 @@ namespace tenhou {
             case ReplayEventKind::Draw: return {0x69};
             case ReplayEventKind::Discard: return {0x67};
             case ReplayEventKind::Meld: {
-                if (event.tag == "VARIANT") {
+                if (event.attributes.count("kind")) {
                     const auto &kind = event.attributes.at("kind");
+                    if (kind == "nuki") return {107};
                     return {113, kind == "chi" ? voice(118, 119, 123)
                         : kind == "pon" ? voice(136, 137, 141) : voice(127, 128, 132)};
                 }

@@ -8,7 +8,7 @@ namespace tenhou {
     }
 
     bool OfflineLobbyViewModel::SyncServiceSnapshot(const LobbySnapshot &snapshot) {
-        service_pending_ = snapshot.origin_pending;
+        service_pending_ = snapshot.origin_pending.empty() ? snapshot.native_pending : snapshot.origin_pending;
         service_error_ = snapshot.origin_error;
         if (!snapshot.origin_lobby) return false;
         official_ = snapshot.official;

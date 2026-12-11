@@ -124,7 +124,7 @@ public abstract class VariantMatch : IMatch
         List<int> before = [.. Players[seat].Hand]; before.Remove(Players[seat].Drawn);
         List<int> after = [.. Players[seat].Hand]; foreach (int t in action.Tiles) after.Remove(t);
         List<TileSet> future = [.. Players[seat].Melds];
-        if (action.Kind == "closed_kan") future.Add(new("closed_kan", action.Tiles, seat, seat));
+        if (action.Kind == "closed_kan") future.Add(new TileSet("closed_kan", action.Tiles, seat, seat));
         else
         {
             int index = future.FindIndex(m => m.Kind == "pon" && m.Tiles[0] / 4 == action.Tiles[0] / 4);
@@ -151,8 +151,8 @@ public abstract class VariantMatch : IMatch
         if (Phase != "turn" || seat != Turn) return [];
         VariantPlayer p = Players[seat]; List<MatchAction> actions = p.Hand.Where(t => CanDiscard(seat, t)).Select(t => new MatchAction("discard", [t])).ToList();
         if (p.Drawn < 0) return Unique(actions);
-        if (CanWin(seat, p.Drawn, true, Replacement)) actions.Add(new("tsumo"));
-        if (MustWin(seat) && actions.Any(a => a.Kind == "tsumo")) return [new("tsumo")];
+        if (CanWin(seat, p.Drawn, true, Replacement)) actions.Add(new MatchAction("tsumo"));
+        if (MustWin(seat) && actions.Any(a => a.Kind == "tsumo")) return [new MatchAction("tsumo")];
         if (Wall.Count > 0)
         {
             foreach (IGrouping<int, int> same in p.Hand.GroupBy(t => t / 4))
@@ -202,21 +202,21 @@ public abstract class VariantMatch : IMatch
         {
             if (s == LastActor || !Participating(s)) continue;
             VariantPlayer p = Players[s]; List<MatchAction> actions = [];
-            if (CanWin(s, LastTile, false, ClaimKind == "added_kan")) actions.Add(new("ron"));
+            if (CanWin(s, LastTile, false, ClaimKind == "added_kan")) actions.Add(new MatchAction("ron"));
             if (ClaimKind == "discard" && CanCall(s, LastTile) && Wall.Count > 0)
             {
                 int[] same = p.Hand.Where(t => t / 4 == kind).ToArray();
-                for (int i = 0; i < same.Length; ++i) for (int j = i + 1; j < same.Length; ++j) actions.Add(new("pon", [same[i], same[j]]));
-                if (same.Length == 3) actions.Add(new("open_kan", same));
+                for (int i = 0; i < same.Length; ++i) for (int j = i + 1; j < same.Length; ++j) actions.Add(new MatchAction("pon", [same[i], same[j]]));
+                if (same.Length == 3) actions.Add(new MatchAction("open_kan", same));
                 if (CanChow && s == (LastActor + 1) % 4 && kind < 27)
                     for (int low = Math.Max(kind - 2, kind / 9 * 9); low <= Math.Min(kind, kind / 9 * 9 + 6); ++low)
                     {
                         int[] need = Enumerable.Range(low, 3).Where(k => k != kind).ToArray();
-                        foreach (int a in p.Hand.Where(t => t / 4 == need[0])) foreach (int b in p.Hand.Where(t => t / 4 == need[1])) actions.Add(new("chi", new[] { a, b }.Order().ToArray()));
+                        foreach (int a in p.Hand.Where(t => t / 4 == need[0])) foreach (int b in p.Hand.Where(t => t / 4 == need[1])) actions.Add(new MatchAction("chi", new[] { a, b }.Order().ToArray()));
                     }
             }
-            if (MustWin(s) && actions.Any(a => a.Kind == "ron")) actions = [new("ron")];
-            else if (actions.Count > 0) actions.Add(new("skip"));
+            if (MustWin(s) && actions.Any(a => a.Kind == "ron")) actions = [new MatchAction("ron")];
+            else if (actions.Count > 0) actions.Add(new MatchAction("skip"));
             if (actions.Count > 0) Claims[s] = actions;
         }
     }
@@ -238,7 +238,7 @@ public abstract class VariantMatch : IMatch
         if (calls.Length == 0) { Draw((LastActor + 1) % 4); return; }
         int seat = calls[0].Key; MatchAction action = calls[0].Value; VariantPlayer p = Players[seat];
         foreach (int t in action.Tiles) p.Hand.Remove(t);
-        Players[LastActor].Called.Add(LastTile); p.Melds.Add(new(action.Kind, action.Tiles.Append(LastTile).Order().ToArray(), seat, LastActor, LastTile));
+        Players[LastActor].Called.Add(LastTile); p.Melds.Add(new TileSet(action.Kind, action.Tiles.Append(LastTile).Order().ToArray(), seat, LastActor, LastTile));
         Interrupted = true; Turn = seat; Phase = "turn"; Replacement = false; p.Drawn = -1;
         Cue(action.Kind, seat, LastTile, LastActor);
         if (action.Kind == "open_kan") { KongPayment(seat, LastActor, "open_kan"); Publish(false); Draw(seat, true); }
@@ -246,7 +246,7 @@ public abstract class VariantMatch : IMatch
     private void CompleteKong(int seat, MatchAction action)
     {
         VariantPlayer p = Players[seat]; foreach (int t in action.Tiles) p.Hand.Remove(t);
-        if (action.Kind == "closed_kan") p.Melds.Add(new(action.Kind, action.Tiles, seat, seat));
+        if (action.Kind == "closed_kan") p.Melds.Add(new TileSet(action.Kind, action.Tiles, seat, seat));
         else
         {
             int index = p.Melds.FindIndex(m => m.Kind == "pon" && m.Tiles[0] / 4 == action.Tiles[0] / 4);
@@ -320,7 +320,7 @@ public abstract class VariantMatch : IMatch
             state["retired" + s] = Participating(s) ? "0" : "1";
             state["actions" + s] = actionable ? string.Join(';', GetActions(s).Select(a => a.Kind + ":" + string.Join(',', a.Tiles))) : "";
         }
-        AddState(state); EventLog.Add(new("MATCHVIEW", state));
+        AddState(state); EventLog.Add(new MatchEvent("MATCHVIEW", state));
     }
     public void Validate()
     {

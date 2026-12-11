@@ -5,16 +5,19 @@
 #include "offline_lobby.hpp"
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace tenhou {
     constexpr std::size_t kNetworkMessageLimit = 65536;
+    struct TableEvent;
 
     struct NetworkMessage {
         std::string tag;
         std::map<std::string, std::string> attributes;
+        std::shared_ptr<const TableEvent> structured;
     };
 
     NetworkMessage ParseNetworkMessage(const std::string &xml, bool official_server = false);
@@ -60,7 +63,10 @@ namespace tenhou {
 
     const char *LobbyPhaseName(LobbyPhase phase);
 
+    struct TableEvent;
+
     struct LobbySnapshot {
+        bool structured_riichi = false;
         bool variant_active = false;
         std::map<std::string, std::string> variant_state;
         VariantState variant;
@@ -68,6 +74,7 @@ namespace tenhou {
         std::map<std::string, ServerRule> rules;
         std::vector<ServerQueue> queues;
         bool native_service = false, official = false, queue_confirmed = false, table_paused = false;
+        bool platform_json = false;
         std::string native_token, native_pending, native_error;
         std::map<std::string, std::string> profile;
         std::optional<OfflineLobby> origin_lobby;
@@ -113,6 +120,7 @@ namespace tenhou {
         std::vector<std::string> Connected(const std::string &identity, char gender, std::uint64_t revision = 0);
 
         std::vector<std::string> Receive(const NetworkMessage &message);
+        std::vector<std::string> ReceiveStructured(const TableEvent &event);
 
         LobbySnapshot snapshot;
         bool observe_games = false, interactive_games = false;
@@ -145,6 +153,7 @@ namespace tenhou {
     private:
         std::string RequestOfficialProfile(int type);
         std::vector<std::string> Apply(const NetworkMessage &message);
+        std::vector<std::string> ApplyStructured(const TableEvent &event);
         bool ApplyOriginLobby(const NetworkMessage &message);
         bool ApplyOfficialLobby(const NetworkMessage &message);
         void ReturnToOriginLobby();

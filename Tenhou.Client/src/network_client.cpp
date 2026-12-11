@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "network_client.hpp"
+#include "platform_wire.hpp"
 #include "ini_store.hpp"
 #include "monotonic_clock.hpp"
 #include "replay_archive.hpp"
@@ -162,7 +163,7 @@ namespace tenhou {
                 }
             }
 
-            void Enqueue(const std::string &wire) {
+            void Enqueue(const std::string &wire, const bool nul_terminated) {
                 {
                     std::lock_guard lock(out_mutex);
                     if (outgoing.size() - sent_offset + wire.size() + 1 > kMaxSendQueueBytes)
@@ -172,7 +173,7 @@ namespace tenhou {
                         sent_offset = 0;
                     }
                     outgoing += wire;
-                    outgoing += '\0';
+                    if (nul_terminated) outgoing += '\0';
                 }
                 Wake();
             }
@@ -437,6 +438,7 @@ namespace tenhou {
         LobbySession session;
         ConnectionOptions options;
         NetworkFramer framer;
+        PlatformFramer platform_framer;
         ReplayArchive archive;
 
         HWND notify_window = nullptr;
@@ -501,6 +503,7 @@ namespace tenhou {
             }
             has_pending_send = false;
             framer = {};
+            platform_framer = {};
             frame_start = 0;
             send_start = 0;
             local_prepare = false;
@@ -521,8 +524,10 @@ namespace tenhou {
         bool ScheduleReconnect() {
             const auto now = MonotonicMs();
             if (!reconnect_view) {
-                if ((!session.snapshot.game.started && !session.snapshot.variant_active) ||
-                    session.snapshot.game.complete) return false;
+                const bool startup_resume = options.platform_json && resuming && !options.resume_token.empty();
+                const bool active_game = (session.snapshot.game.started || session.snapshot.variant_active) &&
+                                         !session.snapshot.game.complete;
+                if (!startup_resume && !active_game) return false;
                 reconnect_view = session.snapshot;
                 reconnect_view->recovering = reconnect_view->silent_recovery = true;
                 reconnect_view->actions.choices.clear();
@@ -599,10 +604,11 @@ namespace tenhou {
             archive.Reset();
             session = {};
             options = request;
+            if (options.platform_json && !options.resume_token.empty()) resuming = true;
             session.observe_games = options.observe_games;
             session.interactive_games = options.interactive_games;
             session.recover_games = options.recover_games;
-            session.resume_connection = resume;
+            session.resume_connection = resuming;
             session.match_games = options.match_games;
             session.require_native = options.native_service;
             session.official = options.official;
@@ -621,7 +627,7 @@ namespace tenhou {
                     session.preferred_monthly_profile = static_cast<unsigned>(type);
             }
             try {
-                if (options.native_service && native_token.empty() && !options.session_file.empty() &&
+                if (options.native_service && native_token.empty() && options.resume_token.empty() && !options.session_file.empty() &&
                     std::filesystem::exists(options.session_file)) {
                     std::ifstream file(options.session_file, std::ios::binary);
                     native_token.assign(std::istreambuf_iterator(file), {});
@@ -640,7 +646,7 @@ namespace tenhou {
                 }
                 session.official_game_id = official_game_id;
                 session.native_token = native_token;
-                session.snapshot.recovering = resume;
+                session.snapshot.recovering = resuming;
                 if (options.recover_games && !options.observe_games && !options.interactive_games)
                     throw std::runtime_error("Local recovery requires a game mode");
                 if (options.match_games && (!options.interactive_games || options.observe_games))
@@ -745,16 +751,38 @@ namespace tenhou {
                 request.interactive_games != options.interactive_games || request.match_games != options.match_games ||
                 request.origin_lobby != options.origin_lobby)
                 throw std::runtime_error("Reconnect requires the same server and game mode");
-            Connect(request, true);
+            auto next = request;
+            if (next.platform_json) next.resume_token = options.resume_token;
+            Connect(next, true);
         }
 
         void Connected() {
             if (session.snapshot.phase != LobbyPhase::Connecting) return;
             const auto messages = session.Connected(options.identity, options.gender, revision_floor);
             recovery_start = resuming ? MonotonicMs() : 0;
-            if (!options.auto_reconnect && !options.official) options.identity.clear();
+            if (!options.platform_json && !options.auto_reconnect && !options.official) options.identity.clear();
             last_receive = last_heartbeat = MonotonicMs();
             Phase(LobbyPhase::AwaitHelo);
+            if (options.platform_json) {
+                session.snapshot.platform_json = session.snapshot.native_service = true;
+                std::map<std::string, std::string> fields{{"presentation", options.presentation ? "1" : "0"}};
+                if (resuming && !options.resume_token.empty()) {
+                    fields.emplace("resume_token", options.resume_token);
+                    QueuePlatform({"ResumeSession", std::move(fields)});
+                } else {
+                    fields.emplace("sx", std::string(1, options.gender));
+                    if (options.identity == "NoName") {
+                        if (ValidResumeToken(native_token)) fields.emplace("token", native_token);
+                        QueuePlatform({"LoginAsGuest", std::move(fields)});
+                    } else {
+                        fields.emplace("account", options.identity);
+                        fields.emplace("password", options.password);
+                        if (options.register_account) fields.emplace("nickname", options.nickname);
+                        QueuePlatform({options.register_account ? "RegisterAccount" : "LoginWithPassword", std::move(fields)});
+                    }
+                }
+                return;
+            }
             // Origin tenhou.exe.c:62067 transmits <Z /> immediately on FD_CONNECT before <HELO .../>.
             if (options.official) Queue("<Z />");
             for (const auto &message : messages) Queue(message);
@@ -762,32 +790,100 @@ namespace tenhou {
 
         void Queue(const std::string &message) {
             if (!worker) throw TransportFailure("Cannot send without active connection");
+            if (options.platform_json && !message.empty() && message.front() == '{') {
+                Enqueue(FramePlatformJson(message), "StructuredPlatform", false);
+                return;
+            }
             std::string wire = message;
             const auto tag = ParseNetworkMessage(message).tag;
             if (session.snapshot.native_service && (tag == "D" || tag == "N" || tag == "REACH"))
                 wire.insert(wire.rfind('/'), " window=\"" + std::to_string(session.snapshot.native_window) + "\" ");
+            if (options.platform_json) {
+                QueuePlatform(PlatformCommand(ParseNetworkMessage(wire)));
+                return;
+            }
+            Enqueue(wire, tag, true);
+        }
+
+        void QueuePlatform(const NetworkMessage &message) {
+            Enqueue(EncodePlatformFrame(message), message.tag, false);
+        }
+
+        void Enqueue(const std::string &wire, const std::string &tag, const bool nul_terminated) {
+            if (!worker) throw TransportFailure("Cannot send without active connection");
             if (!has_pending_send) {
                 send_start = MonotonicMs();
                 has_pending_send = true;
             }
-            worker->Enqueue(wire);
+            worker->Enqueue(wire, nul_terminated);
             ++session.snapshot.sent;
             log("NETWORK send tag=" + tag);
         }
 
+        bool PendingFrame() const { return options.platform_json ? platform_framer.pending() : framer.pending(); }
+
+        NetworkMessage ReceivePlatform(const std::string &text) {
+            auto decoded = DecodePlatformPayload(text);
+            if (decoded.table_event) {
+                auto ev = std::make_shared<TableEvent>(std::move(*decoded.table_event));
+                return {ev->type, {}, std::move(ev)};
+            }
+            auto &msg = decoded.message;
+            if (msg.tag == "SessionResumeRejected") {
+                const auto reason = msg.attributes.at("reason");
+                if (reason == "InvalidCredential") {
+                    RemovePlatformResume(options.config_file, options.resume_token);
+                    options.resume_token.clear();
+                    throw std::runtime_error("保存的第三方会话已失效，请重新登录");
+                }
+                if (reason == "SessionInUse") throw TransportFailure("上一次连接仍在线，正在重试再开");
+                throw std::runtime_error("第三方服务拒绝再开");
+            }
+            if (msg.tag == "SessionEstablished") {
+                const auto &token = msg.attributes.at("resume_token");
+                const auto &panel = msg.attributes.at("panel");
+                const auto &seated = msg.attributes.at("seated");
+                if (session.snapshot.phase != LobbyPhase::AwaitHelo || !ValidResumeToken(token) ||
+                    (panel != "ranked" && panel != "practice") || (seated != "0" && seated != "1"))
+                    throw std::runtime_error("Invalid platform session confirmation");
+                if (!options.config_file.empty())
+                    SavePlatformResume(options.config_file, {options.host, options.identity, token, options.port});
+                options.resume_token = token;
+                options.password.clear();
+                session.native_password.clear();
+                session.origin_lobby = panel == "ranked";
+                session.snapshot.phase = LobbyPhase::AwaitLobby;
+                session.snapshot.recovering = seated == "1";
+                session.resume_connection = session.snapshot.recovering;
+                if (session.snapshot.recovering && !recovery_start) recovery_start = MonotonicMs();
+                if (!session.snapshot.recovering) {
+                    resuming = false;
+                    recovery_start = 0;
+                    reconnect_view.reset();
+                }
+                return {"SESSION", {{"token", token}, {"rid", msg.attributes.at("request_cursor")}}};
+            }
+            if (msg.tag == "LoggedOut") {
+                RemovePlatformResume(options.config_file, options.resume_token);
+                options.resume_token.clear();
+                session.snapshot.native_pending.clear();
+            }
+            return PlatformEvent(std::move(msg));
+        }
+
         void ProcessBytes(const std::string &bytes, const std::uint64_t ev_gen) {
-            const bool was_pending = framer.pending();
-            const auto messages = framer.Feed(bytes.data(), bytes.size());
-            if (framer.pending()) {
+            const bool was_pending = PendingFrame();
+            const auto messages = options.platform_json ? platform_framer.Feed(bytes) : framer.Feed(bytes.data(), bytes.size());
+            if (PendingFrame()) {
                 if (!was_pending || !messages.empty()) frame_start = MonotonicMs();
             } else frame_start = 0;
 
             bool close_after_owari = false;
             for (const auto &text : messages) {
-                const auto message = ParseNetworkMessage(text, options.official);
                 const auto old_phase = session.snapshot.phase;
+                const auto message = options.platform_json ? ReceivePlatform(text) : ParseNetworkMessage(text, options.official);
                 const auto old_err = session.snapshot.server_error_receipt;
-                const auto replies = session.Receive(message);
+                const auto replies = message.structured ? session.ReceiveStructured(*message.structured) : session.Receive(message);
                 if (session.snapshot.server_error_receipt != old_err)
                     session.snapshot.server_error_receipt = ++server_error_sequence;
                 if (options.official && message.tag == "HELO") {
@@ -816,12 +912,15 @@ namespace tenhou {
                     }
                     log("REPLAY STATUS " + session.snapshot.replay_status);
                 }
-                if ((message.tag == "PROF" || message.tag == "RESTORED") && archive.Request(
-                        session.snapshot, options.config_file)) {
+                if ((message.tag == "PROF" || message.tag == "RESTORED" ||
+                     (message.structured && (message.structured->kind == TableEventKind::MatchEnded ||
+                                             (message.structured->kind == TableEventKind::MatchSnapshot &&
+                                              message.structured->snapshot && message.structured->snapshot->stage == "complete")))) &&
+                    archive.Request(session.snapshot, options.config_file)) {
                     session.snapshot.replay_status = archive.status();
                     Queue("<GETREPLAY table=\"" + session.snapshot.exit_table + "\"/>");
                 }
-                if (message.tag == "SESSION" && session.snapshot.native_service) {
+                if (!options.platform_json && message.tag == "SESSION" && session.snapshot.native_service) {
                     native_token = session.snapshot.native_token;
                     options.password.clear();
                     if (!options.session_file.empty()) {
@@ -845,16 +944,24 @@ namespace tenhou {
                         }
                     }
                 }
-                if (message.tag == "GO" || message.tag == "REINIT") local_prepare = false;
+                if (message.tag == "GO" || message.tag == "REINIT" ||
+                    (message.structured && (message.structured->kind == TableEventKind::MatchAssigned ||
+                                            message.structured->kind == TableEventKind::MatchSnapshot)))
+                    local_prepare = false;
                 if (message.tag == "PREPARE") local_prepare = true;
                 if (message.tag == "START") local_prepare = false;
+                const bool structured_intro = message.structured && options.presentation && !replies.empty() &&
+                    (message.structured->kind == TableEventKind::MatchIntroStarted ||
+                     (message.structured->kind == TableEventKind::MatchSnapshot &&
+                      message.structured->snapshot && message.structured->snapshot->stage == "intro"));
                 const bool official_intro = options.official && options.presentation &&
                                             message.tag == "TAIKYOKU" && !replies.empty();
-                if (official_intro) local_prepare = true;
+                if (official_intro || structured_intro) local_prepare = true;
                 if (options.official && session.snapshot.recovering && !recovery_start)
                     recovery_start = MonotonicMs();
                 if (!session.snapshot.recovering && ((message.tag == "REINIT" && !session.snapshot.native_service) ||
                     message.tag == "RESTORED" ||
+                    (message.structured && message.structured->kind == TableEventKind::MatchSnapshot) ||
                     (options.official && message.tag == "INIT") ||
                     (message.tag == "CHAT" && session.snapshot.origin_lobby) ||
                     (message.tag == "LN" && session.snapshot.phase == LobbyPhase::Lobby))) {
@@ -865,12 +972,12 @@ namespace tenhou {
                 if (accepted_event && !reconnect_view) accepted_event(message, session.snapshot);
                 if (ev_gen != generation || !worker) return;
                 if (session.snapshot.actions.pending.empty() || session.snapshot.table_paused ||
-                    (options.official && local_prepare)) action_start = 0;
+                    ((options.official || session.snapshot.structured_riichi) && local_prepare)) action_start = 0;
                 else if (!action_start) action_start = MonotonicMs();
                 last_receive = MonotonicMs();
                 log("NETWORK recv tag=" + message.tag);
                 if (old_phase != session.snapshot.phase) Phase(session.snapshot.phase);
-                if (!official_intro) for (const auto &reply : replies) Queue(reply);
+                if (!official_intro && !structured_intro) for (const auto &reply : replies) Queue(reply);
                 // Opt in only to the identified local rules service. The
                 // original remote protocol and its GOK handshake stay intact.
                 if (message.tag == "HELO" && message.attributes.count("uname") &&
@@ -927,7 +1034,7 @@ namespace tenhou {
                     Notify();
                 } else throw TransportFailure("Game recovery snapshot timed out");
             }
-            if (!options.origin_lobby && phase == LobbyPhase::Matching && now - phase_start >= options.matching_ms)
+            if (!session.origin_lobby && phase == LobbyPhase::Matching && now - phase_start >= options.matching_ms)
                 throw std::runtime_error("Matchmaking timed out; connect explicitly to retry");
             const bool established = phase == LobbyPhase::Lobby || phase == LobbyPhase::Game ||
                                      phase == LobbyPhase::MatchComplete || phase == LobbyPhase::Matching;
@@ -1003,7 +1110,7 @@ namespace tenhou {
                             send_start = 0;
                             break;
                         case WorkerEvent::Kind::Closed:
-                            if (framer.pending()) throw TransportFailure("Connection closed with truncated message");
+                            if (PendingFrame()) throw TransportFailure("Connection closed with truncated message");
                             throw TransportFailure("Server closed connection");
                         case WorkerEvent::Kind::TransportError:
                             throw TransportFailure(ev.data);
@@ -1042,7 +1149,39 @@ namespace tenhou {
 
     NetworkClient::~NetworkClient() = default;
 
+    std::optional<ConnectionOptions> SavedPlatformConnection(const std::filesystem::path &config_file) {
+        const auto saved = ReadPlatformResume(config_file);
+        if (!saved) return std::nullopt;
+        ConnectionOptions options;
+        options.host = saved->host;
+        options.port = saved->port;
+        options.identity = saved->identity;
+        options.resume_token = saved->token;
+        options.config_file = config_file;
+        options.platform_json = options.native_service = options.origin_lobby = true;
+        options.interactive_games = options.match_games = options.recover_games = options.auto_reconnect =
+            options.presentation = true;
+        return options;
+    }
+
     void NetworkClient::Connect(const ConnectionOptions &options) const { impl_->Connect(options); }
+
+    bool NetworkClient::Logout() const {
+        auto &snapshot = impl_->session.snapshot;
+        if (!snapshot.platform_json || !impl_->Active() || snapshot.game.started || snapshot.recovering) return false;
+        if (snapshot.native_pending == "logout") return true;
+        snapshot.native_pending = "logout";
+        impl_->SendLobbyReplies({"<LOGOUT />"});
+        return impl_->Active();
+    }
+
+    void NetworkClient::SwitchLobbyPanel(const bool practice) const {
+        auto &snapshot = impl_->session.snapshot;
+        if (!snapshot.platform_json || snapshot.phase != LobbyPhase::Lobby || !snapshot.native_pending.empty() ||
+            !snapshot.origin_pending.empty() || snapshot.recovering) return;
+        snapshot.native_pending = "panel";
+        impl_->SendLobbyReplies({practice ? "<SWITCHPANEL panel=\"practice\" />" : "<SWITCHPANEL panel=\"ranked\" />"});
+    }
     void NetworkClient::Disconnect() const { impl_->Disconnect(); }
     void NetworkClient::Reconnect(const ConnectionOptions &options) const { impl_->Reconnect(options); }
 
@@ -1058,6 +1197,7 @@ namespace tenhou {
 
     void NetworkClient::SubmitOriginLobby(const std::string &command, const std::string &value) const
     {
+        if (impl_->session.snapshot.platform_json && !impl_->session.snapshot.native_pending.empty()) return;
         impl_->SendLobbyReplies(impl_->session.SubmitOriginLobby(command, value));
     }
 
@@ -1079,8 +1219,13 @@ namespace tenhou {
     {
         if (impl_->local_prepare && impl_->Active()) {
             impl_->local_prepare = false;
-            if (impl_->options.official) impl_->action_start = MonotonicMs();
-            try { impl_->Queue(impl_->options.official ? "<NEXTREADY />" : "<STARTREADY />"); }
+            if (impl_->options.official || impl_->session.snapshot.structured_riichi) impl_->action_start = MonotonicMs();
+            try {
+                if (impl_->session.snapshot.structured_riichi)
+                    impl_->Queue(EncodePlatformBarrier("AcknowledgeMatchIntro", impl_->session.snapshot.exit_table));
+                else
+                    impl_->Queue(impl_->options.official ? "<NEXTREADY />" : "<STARTREADY />");
+            }
             catch (const TransportFailure &error) { impl_->Error(error.what(), true); }
         }
     }

@@ -17,7 +17,10 @@ Windows C++17 客户端，以原版 `Tenhou.Client.Origin/tenhou/tenhou.exe`（W
 | `--resources <目录>` | 指定资源根目录（默认读取可执行文件旁 `resources/`） |
 | `--replay <文件>` | 启动即打开指定 XML / `.mjlog` / `.gz` 牌谱（窗口也支持拖入） |
 | `--offline-lobby` | 使用本地固定夹具进入原版布局大厅检视页 |
-| `--service-lobby` | 登录自建服务器时启用原版布局会场、预约与大会大厅（见 [自建服务大厅](../Tenhou.Server/PROTOCOL.md#自建服务大厅)） |
+| `--legacy-service` | 手动登录旧版自建服务，使用 v1 协议 |
+| `--service-lobby` | 与 `--legacy-service` 一起使用时，启用旧版会场与大会模式 |
+
+新版第三方入口默认进入统一大厅，可从菜单进入人机练习和好友房。正常启动按配置目录保存的 `platform-resume.dat` 自动向上一次的第三方服务再开，离线检视和指定牌谱启动仍直达指定页面。 [自建服务协议](../Tenhou.Server/PLATFORM-PROTOCOL.md)
 
 ## 模块结构
 

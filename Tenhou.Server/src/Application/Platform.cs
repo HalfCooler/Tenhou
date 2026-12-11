@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Xml;
 using Tenhou.Server.Infrastructure;
 using Tenhou.Server.Protocol;
@@ -57,7 +59,7 @@ public sealed partial class Platform
     {
         this.settings = settings; this.store = store; this.rules = rules; this.presentations = presentations;
         this.originClock = originClock ?? TimeProvider.System;
-        queues = settings.Queues.Select(q => new QueueDefinition(q.Id, q.Name, q.Rule, new(rules.Get(q.Rule).Normalize(q.Options))))
+        queues = settings.Queues.Select(q => new QueueDefinition(q.Id, q.Name, q.Rule, new Dictionary<string, string>(rules.Get(q.Rule).Normalize(q.Options))))
             .ToDictionary(q => q.Id);
         if (queues.Count > 64 || queues.Keys.Any(k => k <= 0)) throw new InvalidDataException("Invalid queue catalog");
         contests = settings.Contests.ToDictionary(c => c.Id, StringComparer.Ordinal);
@@ -71,7 +73,7 @@ public sealed partial class Platform
     private Table CreateTable(TableRecord record)
     {
         IRuleSet rule = rules.Get(record.Rule);
-        return new() { Record = record, Match = rule.Create(record.Options, new Random()),
+        return new Table { Record = record, Match = rule.Create(record.Options, new Random()),
             Presentation = presentations.Create(rule.Descriptor, record.Options), Due = Now + 10000 };
     }
     private void Load()
@@ -90,18 +92,18 @@ public sealed partial class Platform
             if (session.Token.Length != 64 || session.Token.Any(c => !char.IsAsciiHexDigit(c))
                 || !IsOriginLobby(session.OriginLobby) || (session.Account.Length > 0 && !accounts.ContainsKey(session.Account)))
                 throw new InvalidDataException("Invalid session");
-            sessions.Add(session.Token, session); presence.Add(session.Token, new());
+            sessions.Add(session.Token, session); presence.Add(session.Token, new Presence());
         }
         foreach (Room room in state.Rooms)
         {
             if (room.Number is < 1000 or > 9999 || !sessions.ContainsKey(room.Owner)) throw new InvalidDataException("Invalid room");
-            room.Options = new(rules.Get(room.Rule).Normalize(room.Options)); rooms.Add(room.Number, room);
+            room.Options = new Dictionary<string, string>(rules.Get(room.Rule).Normalize(room.Options)); rooms.Add(room.Number, room);
         }
         foreach (TableRecord record in state.Tables)
         {
             if (record.RuleVersion != rules.Get(record.Rule).Descriptor.Version) throw new InvalidDataException("Unsupported rule version");
             if (record.Id.Length != 32 || record.Id.Any(c => !char.IsAsciiHexDigit(c)) || record.Commands.Count > 100000
-                || record.Stage is not ("gok" or "prepare" or "deal" or "play" or "next" or "complete")
+                || record.Stage is not ("gok" or "intro" or "prepare" or "deal" or "play" or "next" or "complete")
                 || record.Humans.Count == 0 || record.Humans.Distinct().Count() != record.Humans.Count
                 || (record.OriginLobby.Length > 0 && (!IsOriginLobby(record.OriginLobby) || !OriginTypes.ContainsKey(record.ReservationType)))
                 || record.Remaining.Length != 4 || record.Elapsed.Length != 4 || record.Reserve.Length != 4 || record.Votes.Length != 4)
@@ -113,6 +115,8 @@ public sealed partial class Platform
             foreach (MatchCommand command in record.Commands) Replay(table.Match, command);
             table.Match.Validate(); table.Cursor = table.Match.Events.Count; table.Paused = !table.Match.IsComplete; table.PausedAt = Now;
             if (record.Stage == "deal") record.Stage = "play";
+            if (table.Match.IsComplete) record.Stage = "complete";
+            if (record.Stage is "play" or "next" or "complete") table.Due = 0;
             for (int s = 0; s < 4; ++s)
                 if (record.Remaining[s] >= 0)
                 { table.Deadlines[s] = table.PausedAt + record.Remaining[s]; table.Started[s] = table.PausedAt; table.Offers[s] = Offer(table, s); }
@@ -150,8 +154,8 @@ public sealed partial class Platform
         {
             // Serialization copy; live clock baselines must not be mutated by a save.
             TableRecord r = table.Record;
-            records.Add(new() { Id = r.Id, Rule = r.Rule, RuleVersion = r.RuleVersion, Options = r.Options, Humans = r.Humans, Commands = r.Commands,
-                Stage = r.Stage, Ranked = r.Ranked, Settled = r.Settled, Reserve = r.Reserve, Remaining = r.Remaining,
+            records.Add(new TableRecord { Id = r.Id, Rule = r.Rule, RuleVersion = r.RuleVersion, Options = r.Options, Humans = r.Humans, Commands = r.Commands,
+                Stage = r.Stage, StructuredRiichi = r.StructuredRiichi, Ranked = r.Ranked, Settled = r.Settled, Reserve = r.Reserve, Remaining = r.Remaining,
                 OriginLobby = r.OriginLobby, ReservationType = r.ReservationType,
                 Elapsed = Enumerable.Range(0, 4).Select(s => r.Elapsed[s] + (table.Started[s] == 0 ? 0 : (int)((table.Paused ? table.PausedAt : Now) - table.Started[s]))).ToArray(),
                 VoteRevision = r.VoteRevision, VoteUntil = r.VoteUntil, Votes = r.Votes });
@@ -177,7 +181,44 @@ public sealed partial class Platform
         if (!connections.ContainsKey(peer.Id)) return;
         try
         {
-            WireMessage message = Wire.Parse(raw);
+            WireMessage message;
+            if (peer.Modern)
+            {
+                var frame = PlatformWire.Read(raw);
+                if (frame.Type is "ResumeSession" or "LoginAsGuest" or "LoginWithPassword" or "RegisterAccount")
+                {
+                    if (peer.Hello || peer.Token.Length != 0) throw new ArgumentException("Already authenticated");
+                    peer.Hello = true;
+                    var frameData = PlatformWire.ReadStringMap(frame.Data);
+                    if (frame.Type == "ResumeSession") { ResumePlatformSession(peer, frameData); return; }
+                    bool guest = frame.Type == "LoginAsGuest", register = frame.Type == "RegisterAccount";
+                    peer.Login = guest ? "NoName" : Account.NormalizeId(frameData.GetValueOrDefault("account", ""));
+                    var fields = new Dictionary<string, string>
+                    {
+                        ["version"] = "1", ["register"] = register ? "1" : "0",
+                        ["presentation"] = frameData.GetValueOrDefault("presentation", ""),
+                        ["sx"] = frameData.GetValueOrDefault("sx", ""),
+                        ["token"] = guest ? frameData.GetValueOrDefault("token", "") : "",
+                        ["password"] = guest ? "" : frameData.GetValueOrDefault("password", ""),
+                        ["nickname"] = register ? frameData.GetValueOrDefault("nickname", "") : ""
+                    };
+                    Authenticate(peer, new WireMessage("CAPS", fields));
+                    return;
+                }
+                if (peer.Token.Length > 0 && PlatformRiichiWire.IsStructuredAction(frame.Type))
+                {
+                    StructuredRiichiAction(sessions[peer.Token], frame.Type, frame.Data);
+                    return;
+                }
+                if (peer.Token.Length > 0 && frame.Type is "AcknowledgeMatchAssignment" or "AcknowledgeMatchIntro"
+                    or "RequestNextRound" or "AcknowledgeMatchResult")
+                {
+                    StructuredRiichiBarrier(sessions[peer.Token], frame.Type, frame.Data);
+                    return;
+                }
+                message = PlatformWire.ToCommand(frame);
+            }
+            else message = Wire.Parse(raw);
             if (message.Tag == "HEALTH")
             {
                 peer.Send(Wire.Encode("HEALTH", ("version", "1"), ("ready", "1"), ("connections", connections.Count),
@@ -195,7 +236,8 @@ public sealed partial class Platform
             if (message.Tag == "CATALOG") { Catalog(peer); return; }
             Command(session, message, raw);
         }
-        catch (Exception error) when (error is ArgumentException or KeyNotFoundException or FormatException or XmlException or OverflowException)
+        catch (Exception error) when (error is ArgumentException or KeyNotFoundException or FormatException
+            or XmlException or JsonException or OverflowException)
         {
             peer.Send(Wire.Encode("ERR", ("code", "400"), ("text", error.Message)));
             // Invalid input cannot leave a connected seat with speculative state.
@@ -228,16 +270,56 @@ public sealed partial class Platform
         if (token.Length == 0)
         {
             if (sessions.Count >= 10000) throw new ArgumentException("会话容量已满");
-            token = Token(); sessions.Add(token, new() { Token = token, Account = peer.Login == "NoName" ? "" : peer.Login,
-                Gender = message.Get("sx") == "F" ? "F" : "M" }); presence.Add(token, new());
+            token = Token(); sessions.Add(token, new Session { Token = token, Account = peer.Login == "NoName" ? "" : peer.Login,
+                Gender = message.Get("sx") == "F" ? "F" : "M" }); presence.Add(token, new Presence());
         }
+        var session = sessions[token];
+        if (presence[token].Peer is not null) throw new ArgumentException("该账号已在其他窗口登录");
+        string resumeToken = "";
+        if (peer.Modern)
+        {
+            resumeToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            session.ResumeTokenHash = HashResumeToken(resumeToken);
+        }
+        AttachSession(peer, session, message.Get("lobby") == "origin", message.Get("presentation") == "1",
+            message.Get("resume") == "1", resumeToken);
+    }
+
+    private static string HashResumeToken(string token) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(token)));
+
+    private void ResumePlatformSession(Peer peer, Dictionary<string, string> fields)
+    {
+        string token = fields.GetValueOrDefault("resume_token", "");
+        Session? session = null;
+        if (token.Length == 64 && token.All(c => char.IsAsciiHexDigitLower(c)))
+        {
+            string hash = HashResumeToken(token);
+            session = sessions.Values.FirstOrDefault(s => s.ResumeTokenHash == hash);
+        }
+        if (session is null || presence[session.Token].Peer is not null)
+        {
+            peer.SendJson(PlatformWire.Encode("SessionResumeRejected", new Dictionary<string, string>
+            {
+                ["reason"] = session is null ? "InvalidCredential" : "SessionInUse"
+            }));
+            return;
+        }
+        AttachSession(peer, session, true, fields.GetValueOrDefault("presentation") == "1", true, token);
+    }
+
+    private void AttachSession(Peer peer, Session session, bool origin, bool presentation, bool resume, string resumeToken)
+    {
+        string token = session.Token;
         Presence current = presence[token];
         if (current.Peer is not null) throw new ArgumentException("该账号已在其他窗口登录");
-        Session session = sessions[token];
-        bool origin = message.Get("lobby") == "origin";
+        if (peer.Modern)
+            origin = session.Table.Length != 0 ? tables[session.Table].Record.OriginLobby.Length != 0
+                : !session.PracticePanel && session.Room == 0;
+        if (peer.Modern) session.PracticePanel = !origin;
         if (session.Table.Length > 0 && origin != (tables[session.Table].Record.OriginLobby.Length > 0))
             throw new ArgumentException("请使用开桌时的大厅模式恢复对局");
-        if (!origin || !current.Origin || message.Get("resume") != "1")
+        if (!origin || !current.Origin || !resume)
             current.Reservations.Clear();
         else
         {
@@ -247,9 +329,18 @@ public sealed partial class Platform
         current.Origin = origin; current.LobbyEpoch = 1;
         if (origin && session.Table.Length == 0 && IsContest(session.OriginLobby) && !contests.ContainsKey(session.OriginLobby))
             session.OriginLobby = OriginRankedLobby;
-        peer.Token = token; peer.Presentation = message.Get("presentation") == "1";
+        peer.Token = token; peer.Presentation = presentation;
         current.Peer = peer; current.Presentation = peer.Presentation; current.Exited = false;
-        Save(); peer.Send(Wire.Encode("SESSION", ("token", token), ("rid", sessions[token].LastRequest)));
+        Save();
+        if (peer.Modern)
+            peer.SendJson(PlatformWire.Encode("SessionEstablished", new Dictionary<string, string>
+            {
+                ["resume_token"] = resumeToken,
+                ["request_cursor"] = session.LastRequest.ToString(CultureInfo.InvariantCulture),
+                ["panel"] = origin ? "ranked" : "practice",
+                ["seated"] = session.Table.Length == 0 ? "0" : "1"
+            }));
+        else peer.Send(Wire.Encode("SESSION", ("token", token), ("rid", session.LastRequest)));
         if (!origin) Catalog(peer);
         Lobby(session);
         if (sessions[token].Table.Length > 0)

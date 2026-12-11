@@ -347,7 +347,8 @@ namespace tenhou {
                                const std::map<std::string, std::string> &settings) {
             if (command == "match" || command == "cancel")
                 client_->SubmitLobby(client_->snapshot().lobby_revision, command, value);
-            else client_->NativeRequest(command, value, settings);
+             else if (command == "ranked-panel") client_->SwitchLobbyPanel(false);
+             else client_->NativeRequest(command, value, settings);
         });
         Update(Snapshot());
         Arrange();
@@ -375,10 +376,10 @@ namespace tenhou {
                     case OfflineLobbyView::Action::Settings: settings(); break;
                     case OfflineLobbyView::Action::OpenReplay: replay(); break;
                     case OfflineLobbyView::Action::Logout:
-                        Disconnect();
-                        PostMessageW(parent_, kMsgReturnToWelcome, 0, 0);
+                        if (!client_->Logout()) PostMessageW(parent_, kMsgReturnToWelcome, 0, 0);
                         break;
                     case OfflineLobbyView::Action::RoomConfirmed: UpdateLobbyMusic(); break;
+                    case OfflineLobbyView::Action::PracticeAndFriendRooms: client_->SwitchLobbyPanel(true); break;
                 }
             }, log_, [this](const std::string &command, const std::string &value) {
                 client_->SubmitOriginLobby(command, value);
@@ -840,6 +841,10 @@ namespace tenhou {
     }
 
     void LobbyView::OnGameEvent(const NetworkMessage &message, const LobbySnapshot &snapshot) {
+        if (message.tag == "LOGGEDOUT") {
+            PostMessageW(parent_, kMsgReturnToWelcome, 0, 0);
+            return;
+        }
         if (snapshot.silent_recovery && snapshot.recovering) return;
         if (!snapshot.variant_active && message.tag == "EXITVOTE" && snapshot.exit_voting)
             exit_vote_deadline_ = MonotonicMs() + snapshot.exit_vote_ms;
@@ -1263,7 +1268,8 @@ namespace tenhou {
                     return 0;
                 }
                 if (message == kMsgReturnToWelcome) {
-                    PostMessageW(self->parent_, kMsgReturnToWelcome, 0, 0);
+                    if (!self->client_->Logout())
+                        PostMessageW(self->parent_, kMsgReturnToWelcome, 0, 0);
                     return 0;
                 }
                 if (message == WM_COMMAND) {

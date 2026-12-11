@@ -84,32 +84,37 @@ public sealed class Meld
     public int Called { get; set; } = -1;
     public int Added { get; set; } = -1;
     public bool Opened => Kind != "closed_kan";
-    public int Encode()
+    public RiichiMeldSnapshot ToSnapshot() => new(Kind, Who, Source, Called, Added, [.. Tiles]);
+    public static int EncodeLegacy(string kind, int who, int source, int called, int added, IReadOnlyList<int> tiles)
     {
-        int[] ts = Tiles.Order().ToArray();
-        int relative = (Source - Who + 4) % 4;
-        if (Kind == "chi")
+        if (kind == "nuki") return (tiles[0] << 8) | 32;
+        int[] ts = tiles.Order().ToArray();
+        int relative = (source - who + 4) % 4;
+        if (kind == "chi")
         {
             int low = ts[0] / 4;
-            int packed = (low / 9 * 7 + low % 9) * 3 + Array.IndexOf(ts, Called);
+            int packed = (low / 9 * 7 + low % 9) * 3 + Array.IndexOf(ts, called);
             return (packed << 10) | ((ts[0] % 4) << 3) | ((ts[1] % 4) << 5) | ((ts[2] % 4) << 7) | 4 | relative;
         }
-        if (Kind is "pon" or "added_kan")
+        if (kind is "pon" or "added_kan")
         {
             int first = ts[0] / 4 * 4;
-            int excluded = Kind == "pon" ? Enumerable.Range(first, 4).Single(t => !ts.Contains(t)) : Added;
+            int excluded = kind == "pon" ? Enumerable.Range(first, 4).Single(t => !ts.Contains(t)) : added;
             int[] pon = Enumerable.Range(first, 4).Where(t => t != excluded).ToArray();
-            int packed = first / 4 * 3 + Array.IndexOf(pon, Called);
-            return (packed << 9) | ((excluded % 4) << 5) | (Kind == "pon" ? 8 : 16) | relative;
+            int packed = first / 4 * 3 + Array.IndexOf(pon, called);
+            return (packed << 9) | ((excluded % 4) << 5) | (kind == "pon" ? 8 : 16) | relative;
         }
-        return ((Opened ? Called : ts[0]) << 8) | relative;
+        return ((kind != "closed_kan" ? called : ts[0]) << 8) | relative;
     }
+    public int Encode() => EncodeLegacy(Kind, Who, Source, Called, Added, Tiles);
 }
 
 public sealed class Player
 {
     public List<int> Hand { get; } = [];
+    public List<int> DealHand { get; } = [];
     public List<int> River { get; } = [];
+    public List<RiverTile> RiverHistory { get; } = [];
     public List<int> Nuki { get; } = [];
     public List<Meld> Melds { get; } = [];
     public HashSet<int> Called { get; } = [];

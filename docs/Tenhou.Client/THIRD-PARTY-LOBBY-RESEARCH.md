@@ -1,5 +1,7 @@
 # 第三方大厅与自建协议改造方案
 
+首批实现已接通 JSON 传输、统一大厅入口和启动自动再开。现行 JSON 牌桌消息通过适配器消费现有状态和演出。以下方案中涉及规则层事件结构、牌桌快照和入场时序的调整属于后续工作。 [现行协议](../Tenhou.Server/PLATFORM-PROTOCOL.md)
+
 第三方入口采用独立的自建协议。以客户端大厅和牌桌需要的状态、动作与演出时序来定义报文，再改造服务端提供这些数据。客户端复用项目现有大厅、牌桌和演出组件，按已取证的交互顺序调整节奏，保留项目自己的样式和玩法入口。官方登录入口继续由官方协议适配器服务。
 
 ## 原版证据
@@ -88,3 +90,11 @@
 | 静态取证 | 核对原版二进制指纹、再开调用点、已归档双向帧和当前两端实现。 | 按原版证据确认入场到首次操作、结算和回厅的顺序，核对自建消息到领域事件和表现状态的映射。 |
 | 自动化 | 前一轮 Release 构建、客户端 CTest 9/9 和服务端 C++ 联跑通过。它们覆盖的是现行协议与演出基线。 | 增加新旧格式回放、真实客户端启动再开、不同席位的暗牌投影、动作防重、旧存档恢复、完整三／四麻与两种变体。逐项比较 JSON 大小与处理耗时。 |
 | 实窗 | 使用已有归档。 | 用同类桌型比较官方入口和新自建入口的导航、入场、发牌、动作开放、结算与回厅节奏。覆盖自建的好友房、四川和国标入口。 |
+
+首批联跑覆盖了 JSON 客户端注册、段位大厅与练习面板的往返、好友房创建与离开、立直练习弃牌及按凭据恢复原桌。服务端自动化覆盖注册会话跨重启、切厅、并发恢复拒绝和登出撤销。实际启动 `tenhou_rebuild.exe` 时，把欢迎页保存为官方入口并填入另一个自建地址，重启本地服务后仍向原服务发送 `ResumeSession`，处理恢复帧并进入牌桌。
+
+### 标准三／四人立直结构化协议与时序对齐验收
+
+- **静态取证**：核对原版 `130/0005` 原始采集 `一般 三食断赤速 东风战.jsonl`（`#15–#21` 为 `GO → GOK → UN → TAIKYOKU → NEXTREADY → INIT → 首摸`，`#106–#110` 为局间 `AGARI → NEXTREADY → INIT`，`#464–#465` 为终局 `PROF → AGARI(owari)`）。服务端 `RiichiMatch` 已改为直接产出结构化领域事件，`Wire.ToLegacyRiichi` 仅用于 v1 兼容与 `mjlog` 导出；客户端 `platform_wire`、`OnlineGame`、`OnlineActions`、`Settlement` 与 `OnlineTableSequencer` 已接入强类型 `TableEvent` 与 `MatchSnapshot`，移除了现代立直路径对旧摸打标签、16 位副露编码 `m`、`PREPARE`/`START` 3200 ms 发牌屏障以及 `snapshot.official` 特判的依赖。
+- **自动化**：Release 构建通过（`Tenhou.Client` 与 `Tenhou.Client.Tests` 均 `/W4 /WX` 零告警）；`Tenhou.Server.Tests`（含 `--native-client` 旧版回归）全量通过，覆盖标准三人／四人完整结构化 JSON 对局、无旧帧泄漏断言、他家暗摸与快照隐私投影、跨服务重启在 `intro`/`play`/`complete` 三阶段的 `MatchSnapshot` 再开及回厅；`Tenhou.Client.Tests` CTest `9/9` 通过；真实 C++ `NetworkClient` 联跑 `tenhou_platform_session_check` 验证标准三人完整对局回厅及标准四人弃牌后断线再开直至终局回厅。
+- **实窗**：实启 Release `tenhou_rebuild.exe`（`--config-dir` 下欢迎页预设为官方入口与错误自建地址），在重启本地自建服务后自动向原服务发送 `ResumeSession` 并通过 `MatchSnapshot` 恢复活动牌桌、保持窗口正常运行。逐帧对照官方入口与自建入口的动画节奏及四川／国标协议迁移保留在后续阶段。

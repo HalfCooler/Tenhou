@@ -62,7 +62,7 @@ public sealed class VariantPresentation : IMatchPresentation
     public MatchAction Decode(WireMessage message, IReadOnlyList<MatchAction> actions, int declared)
     {
         if (message.Tag != "VACT" || message.Attributes.Keys.Any(k => k is not ("kind" or "tiles" or "table"))) throw new ArgumentException("Invalid variant action");
-        return new(message.Get("kind"), message.Get("tiles").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray());
+        return new MatchAction(message.Get("kind"), message.Get("tiles").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray());
     }
     public string Replay(IMatch match, string[] names) => System.Text.Json.JsonSerializer.Serialize(new
     { version = 1, rule = options["rule"], options, names, scores = match.Scores, events = match.Events }, Infrastructure.ServerSettings.Json);
@@ -87,7 +87,11 @@ public sealed class RiichiPresentation : IMatchPresentation
         StringBuilder text = new("<mjloggm ver=\"2.3\">\n");
         text.AppendLine(Wire.Encode("GO", ("type", DisplayFlags), ("red_tiles", string.Join(',', options.RedTiles))));
         text.AppendLine(Wire.Encode("UN", Enumerable.Range(0, 4).ToDictionary(s => "n" + s, s => Uri.EscapeDataString(names[s]))));
-        foreach (MatchEvent e in match.Events) if (e.Kind != "PROF") text.AppendLine(Wire.Encode(e.Kind, e.Data));
+        foreach (MatchEvent e in match.Events)
+        {
+            (string tag, Dictionary<string, string> data) = Wire.ToLegacyRiichi(e);
+            if (tag != "PROF") text.AppendLine(Wire.Encode(tag, data));
+        }
         return text.AppendLine("</mjloggm>").ToString();
     }
 }

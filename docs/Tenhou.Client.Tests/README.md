@@ -1,5 +1,7 @@
 # Tenhou.Client.Tests
 
+`tenhou_platform_session_check.exe <端口> <隔离配置目录>` 使用本机自建服务，验证 JSON 分帧、注册、统一大厅切换、好友房、练习弃牌，以及凭已保存服务地址和凭据恢复原牌桌。测试应使用新的服务数据目录。
+
 客户端专项检查代码位于 `Tenhou.Client.Tests/src/`，复用 `Tenhou.Client/CMakeLists.txt`，测试目标由 `Tests.cmake` 定义。
 
 ## 测试目标

@@ -67,6 +67,7 @@ LRESULT CALLBACK Hover(const HWND window, const UINT message, const WPARAM wp, c
         add(5240, L"取消", 230, 365, 60, 25);
         add(5241, L"返回登录", 30, 365, 86, 25);
         add(5242, L"关闭房间", 128, 365, 86, 25);
+        add(5243, L"返回大厅", 340, 365, 110, 25);
         Update();
     }
 
@@ -144,6 +145,10 @@ LRESULT CALLBACK Hover(const HWND window, const UINT message, const WPARAM wp, c
                 visible = ui.custom_mode && ui.is_owner;
                 enabled = ui.can_close_room;
             }
+            if (id == 5243) {
+                visible = snapshot.platform_json;
+                enabled = ready && !pending && !vm_.draft().room();
+            }
             ShowWindow(item.second, visible ? SW_SHOW : SW_HIDE);
             EnableWindow(item.second, enabled);
             InvalidateRect(item.second, nullptr, FALSE);
@@ -168,6 +173,10 @@ LRESULT CALLBACK Hover(const HWND window, const UINT message, const WPARAM wp, c
         }
         const auto &snapshot = vm_.snapshot();
         if (!snapshot.native_pending.empty() || snapshot.phase != LobbyPhase::Lobby || !request_) return;
+        if (id == 5243) {
+            if (!vm_.draft().room()) request_("ranked-panel", 0, {});
+            return;
+        }
         status_.clear();
         if (id == 5200 || id == 5201) {
             vm_.SetCustomMode(id == 5201);

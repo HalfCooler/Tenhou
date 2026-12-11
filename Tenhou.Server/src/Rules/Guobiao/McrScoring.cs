@@ -24,7 +24,7 @@ public static class McrScoring
     public static McrScore Evaluate(IReadOnlyList<int> hand, IReadOnlyList<TileSet> melds, int winning, McrContext context)
     {
         int[] c = TileMath.Counts(hand);
-        if (c.Sum() != 14 - 3 * melds.Count || !TileMath.Complete(c, true)) return new([]);
+        if (c.Sum() != 14 - 3 * melds.Count || !TileMath.Complete(c, true)) return new McrScore([]);
         int[] all = TileMath.Counts(hand.Concat(melds.SelectMany(m => m.Tiles)));
         List<(List<ShapeBlock> Blocks, int[]? Knitted, string? Special)> forms = [];
         foreach (List<ShapeBlock> shape in TileMath.Shapes(c)) forms.Add((shape, null, null));
@@ -66,8 +66,8 @@ public static class McrScoring
         int winning, int win, bool singleWait, int[]? knitted, string? special, McrContext x)
     {
         List<Candidate> fans = [], excluded = [];
-        void Add(string name, int mask = 0) => fans.Add(new(name, mask));
-        void Exclude(string name, int mask = 0) => excluded.Add(new(name, mask));
+        void Add(string name, int mask = 0) => fans.Add(new Candidate(name, mask));
+        void Exclude(string name, int mask = 0) => excluded.Add(new Candidate(name, mask));
         bool Has(string name) => fans.Any(f => f.Name == name);
         void ExcludeNames(params string[] names) { foreach (string name in names) Exclude(name); }
         int[] kinds = Enumerable.Range(0, 34).Where(k => all[k] > 0).ToArray();
@@ -199,12 +199,12 @@ public static class McrScoring
         }
         if (fans.Count == 0) Add("无番和");
         for (int i = 0; i < x.Flowers; ++i) Add("花牌");
-        return new(fans.GroupBy(f => f.Name).Select(g => new FanEntry(g.Key, FanCatalog.Points[g.Key], g.Count())).ToArray());
+        return new McrScore(fans.GroupBy(f => f.Name).Select(g => new FanEntry(g.Key, FanCatalog.Points[g.Key], g.Count())).ToArray());
     }
     private static List<Candidate> Associations(List<ShapeBlock> blocks)
     {
         List<Candidate> output = [];
-        void Add(string name, IEnumerable<int> ids) => output.Add(new(name, ids.Aggregate(0, (mask, i) => mask | (1 << i))));
+        void Add(string name, IEnumerable<int> ids) => output.Add(new Candidate(name, ids.Aggregate(0, (mask, i) => mask | (1 << i))));
         int[] chows = Enumerable.Range(0, blocks.Count).Where(i => blocks[i].Chow).ToArray();
         int[] pungs = Enumerable.Range(0, blocks.Count).Where(i => !blocks[i].Chow && blocks[i].Size >= 3).ToArray();
         int[] winds = pungs.Where(i => blocks[i].Tile is >= 27 and <= 30).ToArray(), dragons = pungs.Where(i => blocks[i].Tile >= 31).ToArray();

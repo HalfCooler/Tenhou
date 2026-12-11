@@ -1,5 +1,6 @@
 #include "settlement.hpp"
 #include "replay.hpp"
+#include "table_event.hpp"
 #include "text_catalog.hpp"
 #include <algorithm>
 #include <charconv>
@@ -289,6 +290,93 @@ namespace tenhou {
         state = std::move(next);
     }
 
+    void AppendStructuredWin(SettlementState &state, const StructuredWinSettlement &win,
+                             const int viewer_seat, const unsigned seat_mask) {
+        auto next = state;
+        next.seat_mask = seat_mask;
+        auto local_seat = [viewer_seat](const int abs) -> int {
+            if (abs < 0 || abs > 3) Fail("invalid settlement seat");
+            return (abs - viewer_seat + 4) % 4;
+        };
+        SettlementReceipt r;
+        r.seat_mask = seat_mask;
+        r.tag = "AGARI";
+        r.who = local_seat(win.winner_seat);
+        r.from = local_seat(win.from_seat);
+        if (!SeatPresent(seat_mask, r.who) || !SeatPresent(seat_mask, r.from))
+            Fail("absent seat in winning receipt");
+        r.winning_tile = win.winning_tile_id;
+        if (r.winning_tile < 0 || r.winning_tile > 135) Fail("invalid winning tile");
+        r.has_hand = !win.hand_tile_ids.empty();
+        r.hand = win.hand_tile_ids;
+        r.has_melds = !win.melds.empty() || !win.nuki_tile_ids.empty();
+        for (const auto &m: win.melds) {
+            r.public_melds.push_back({m.kind_name, m.tile_ids, local_seat(m.from_seat), m.called_tile_id, m.added_tile_id});
+        }
+        for (const int t: win.nuki_tile_ids) {
+            r.public_melds.push_back({"nuki", {t}, r.who, -1, -1});
+        }
+        r.has_ten = true;
+        r.ten = {win.fu, win.hand_points, win.limit_level};
+        r.ba = {win.honba, win.riichi_sticks_awarded};
+        r.dora = win.dora_indicators;
+        r.ura = win.ura_dora_indicators;
+        r.has_yaku = !win.yaku.empty();
+        r.yaku = win.yaku;
+        r.has_yakuman = !win.yakuman.empty();
+        r.yakuman = win.yakuman;
+        for (int abs = 0; abs < 4; ++abs) {
+            const int local = local_seat(abs);
+            r.base[local] = win.score_before[abs];
+            r.delta[local] = win.score_delta[abs];
+        }
+        if (!win.final_standings.empty()) {
+            for (const auto &st: win.final_standings) {
+                const int local = local_seat(st.seat);
+                next.final_scores[local] = static_cast<double>(st.score);
+                next.final_points[local] = st.match_points;
+            }
+            next.has_final = true;
+        }
+        next.receipts.push_back(std::move(r));
+        state = std::move(next);
+    }
+
+    void AppendStructuredDraw(SettlementState &state, const StructuredDrawSettlement &draw,
+                              const int viewer_seat, const unsigned seat_mask) {
+        auto next = state;
+        next.seat_mask = seat_mask;
+        auto local_seat = [viewer_seat](const int abs) -> int {
+            if (abs < 0 || abs > 3) Fail("invalid settlement seat");
+            return (abs - viewer_seat + 4) % 4;
+        };
+        SettlementReceipt r;
+        r.seat_mask = seat_mask;
+        r.tag = "RYUUKYOKU";
+        r.reason = draw.reason;
+        for (const auto &rh: draw.revealed_hands) {
+            const int local = local_seat(rh.seat);
+            if (!SeatPresent(seat_mask, local)) Fail("absent revealed seat");
+            r.revealed[local] = rh.tile_ids;
+            r.has_revealed[local] = true;
+        }
+        for (int abs = 0; abs < 4; ++abs) {
+            const int local = local_seat(abs);
+            r.base[local] = draw.score_before[abs];
+            r.delta[local] = draw.score_delta[abs];
+        }
+        if (!draw.final_standings.empty()) {
+            for (const auto &st: draw.final_standings) {
+                const int local = local_seat(st.seat);
+                next.final_scores[local] = static_cast<double>(st.score);
+                next.final_points[local] = st.match_points;
+            }
+            next.has_final = true;
+        }
+        next.receipts.push_back(std::move(r));
+        state = std::move(next);
+    }
+
     std::optional<TextKey> SettlementYakuKey(const int id) {
         // The protocol's contiguous IDs have the same order as the original table.
         if (id >= 0 && id < 55)
@@ -426,11 +514,18 @@ namespace tenhou {
                     "\r\n";
             out << "Winning tile: " << Tiles({r.winning_tile}, red) << "\r\n";
             out << "Revealed hand: " << (r.has_hand ? Tiles(r.hand, red) : "not supplied") << "\r\nMelds: ";
-            if (!r.has_melds) out << "not supplied";
-            for (int code: r.melds) {
-                const auto m = DecodeReplayMeld(static_cast<unsigned>(code), r.who);
-                out << MeldKindName(m.kind) << " [" << Tiles(m.tiles, red) << "] from seat " << m.from << "  ";
-            }
+            if (r.has_melds) {
+                if (!r.melds.empty()) {
+                    for (int code: r.melds) {
+                        const auto m = DecodeReplayMeld(static_cast<unsigned>(code), r.who);
+                        out << MeldKindName(m.kind) << " [" << Tiles(m.tiles, red) << "] from seat " << m.from << "  ";
+                    }
+                } else {
+                    for (const auto &m: r.public_melds) {
+                        out << m.kind << " [" << Tiles(m.tiles, red) << "] from seat " << m.source << "  ";
+                    }
+                }
+            } else out << "not supplied";
             out << "\r\nDora indicators: " << (r.dora.empty() ? "not supplied" : Tiles(r.dora, red))
                     << "\r\nUra indicators: " << (r.ura.empty() ? "not supplied" : Tiles(r.ura, red)) << "\r\n";
             if (totals) {

@@ -28,11 +28,11 @@ public sealed class HandEvaluator
         if (k == -1) { output.Add([.. path]); return; }
         if (c[k] >= 3)
         {
-            c[k] -= 3; path.Add(new(k)); Decompose(c, path, output); path.RemoveAt(path.Count - 1); c[k] += 3;
+            c[k] -= 3; path.Add(new Block(k)); Decompose(c, path, output); path.RemoveAt(path.Count - 1); c[k] += 3;
         }
         if (k < 27 && k % 9 < 7 && c[k + 1] > 0 && c[k + 2] > 0)
         {
-            --c[k]; --c[k + 1]; --c[k + 2]; path.Add(new(k, Sequence: true));
+            --c[k]; --c[k + 1]; --c[k + 2]; path.Add(new Block(k, Sequence: true));
             Decompose(c, path, output); path.RemoveAt(path.Count - 1);
             ++c[k]; ++c[k + 1]; ++c[k + 2];
         }
@@ -44,7 +44,7 @@ public sealed class HandEvaluator
         for (int k = 0; k < 34; ++k)
             if (c[k] >= 2)
             {
-                c[k] -= 2; Decompose(c, [new(k, 2)], output); c[k] += 2;
+                c[k] -= 2; Decompose(c, [new Block(k, 2)], output); c[k] += 2;
             }
         return output;
     }
@@ -144,14 +144,14 @@ public sealed class HandEvaluator
     public static HandValue Evaluate(IReadOnlyList<int> hand, IReadOnlyList<Meld> melds, int tile, RiichiOptions cfg, WinContext x)
     {
         int[] c = Counts(hand);
-        if (!Complete(c)) return new();
+        if (!Complete(c)) return new HandValue();
         bool closed = melds.All(m => !m.Opened);
         int[] tiles = hand.Concat(melds.SelectMany(m => m.Tiles)).ToArray();
         int[] all = Counts(tiles);
         bool chiitoi = melds.Count == 0 && Seven(c), orphan = melds.Count == 0 && Orphans(c);
         List<List<Block>> decompositions = Shapes(c);
         if (chiitoi) decompositions.Add(Enumerable.Range(0, 34).Where(k => c[k] == 2).Select(k => new Block(k, 2)).ToList());
-        if (orphan) decompositions.Add([new(tile / 4, 2)]);
+        if (orphan) decompositions.Add([new Block(tile / 4, 2)]);
         HandValue best = new();
         foreach (List<Block> original in decompositions)
         {

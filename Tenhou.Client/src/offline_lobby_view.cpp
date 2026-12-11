@@ -333,6 +333,7 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::SetServiceSnapshot(const LobbySnapshot &snapshot) {
+        platform_json_ = snapshot.platform_json;
         if (certificate_receipt_ != snapshot.certification_receipt) {
             SetCertificationVisible(false);
             certificate_receipt_ = snapshot.certification_receipt;
@@ -534,7 +535,7 @@ namespace tenhou {
     void OfflineLobbyView::ShowMenu() {
         const auto &state = vm_.lobby();
         constexpr UINT ranked = 101, event = 102, broadcast = 105, number = 106, replay = 107,
-            minimize = 108, settings = 109, logout = 110;
+            minimize = 108, settings = 109, logout = 110, practice_rooms = 111;
         const auto menu = CreatePopupMenu(), rooms = CreatePopupMenu(), display = CreatePopupMenu();
         MenuItem(rooms, ranked, Label::lobby_title, state.ranked() ? MF_CHECKED : 0);
         for (unsigned i = 0; i < std::size(kEvents); ++i)
@@ -550,6 +551,8 @@ namespace tenhou {
         MenuItem(rooms, 0, Label::lobby_edit_history, MF_GRAYED);
         MenuItem(rooms, number, Label::lobby_enter_number);
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(rooms), Text(Label::lobby_move));
+        if (platform_json_)
+            AppendMenuW(menu, vm_.IsBusy() ? MF_GRAYED : MF_STRING, practice_rooms, L"练习与好友房");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         MenuItem(menu, 0, Label::lobby_analysis_script, MF_GRAYED);
         MenuItem(menu, 0, Label::lobby_open_url, MF_GRAYED);
@@ -565,6 +568,7 @@ namespace tenhou {
         MenuItem(menu, logout, Label::lobby_logout);
         const UINT pick = Popup(menu, buttons_.at(kMenu), panel_);
         if (pick == ranked) RequestMove(kRankedLobby);
+        else if (pick == practice_rooms) action_(Action::PracticeAndFriendRooms);
         else if (pick >= event && pick < event + kEventLobbies.size()) RequestMove(kEventLobbies[pick - event]);
         else if (pick == broadcast) RequestMove(kBroadcastLobby);
         else if (pick >= kHistory && pick - kHistory < history.size()) RequestMove(history[pick - kHistory]);
@@ -579,6 +583,10 @@ namespace tenhou {
 
     void OfflineLobbyView::ShowPractice() const
     {
+        if (platform_json_) {
+            if (!vm_.IsBusy()) action_(Action::PracticeAndFriendRooms);
+            return;
+        }
         const auto menu = CreatePopupMenu();
         for (auto label: {Label::lobby_practice_riichi_fast, Label::lobby_practice_riichi, Label::lobby_practice_riichi_three})
             MenuItem(menu, 0, label, MF_GRAYED);
@@ -614,7 +622,8 @@ namespace tenhou {
         std::snprintf(timestamp, std::size(timestamp), "%04u/%02u/%02u %02u:%02u:%02u",
                       now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
         const auto text = Utf8ToWide(FormatProfileClipboardText(
-            vm_.lobby().profile, private_lifetime_, vm_.lifetime_profile(), vm_.monthly_profile(), vm_.official(), timestamp));
+            vm_.lobby().profile, platform_json_ ? std::array<LobbyStatistics, 2>{} : private_lifetime_,
+            vm_.lifetime_profile(), vm_.monthly_profile(), vm_.official(), timestamp));
         if (!OpenClipboard(panel_)) return;
         EmptyClipboard();
         const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -1041,7 +1050,7 @@ namespace tenhou {
 
         const LobbyStatistics empty{};
         const auto extra = profile.other_lifetime.find(lifetime);
-        const auto &all = ranked ? profile.lifetime[three] : private_room ? private_lifetime_[three] :
+        const auto &all = ranked ? profile.lifetime[three] : private_room ? (platform_json_ ? empty : private_lifetime_[three]) :
                           extra != profile.other_lifetime.end() ? extra->second : empty;
 
         if (lifetime == kAmberRatingProfile || lifetime == kAmberGProfile) {

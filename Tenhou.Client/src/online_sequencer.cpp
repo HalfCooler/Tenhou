@@ -1,4 +1,5 @@
 #include "table_sequencer.hpp"
+#include "table_event.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -304,7 +305,7 @@ namespace tenhou {
         OnlineSequencerEffects fx;
         opening_.ResumeClock(ctx.anim_ms);
         if (start_barrier_) {
-            if (Snapshot(live).official) start_barrier_ = false;
+            if (Snapshot(live).official || Snapshot(live).structured_riichi) start_barrier_ = false;
             fx.confirm_match_start = true;
         } else if (start_sound_pending_) {
             start_sound_pending_ = false;
@@ -320,6 +321,34 @@ namespace tenhou {
 
     void OnlineTableSequencer::ReceiveActionClock(const NetworkMessage &message, const LobbySnapshot &snapshot,
                                                   const std::uint64_t now_tick_ms) {
+        if (message.structured && message.structured->kind == TableEventKind::ActionClockChanged) {
+            ResetActionClock();
+            if (snapshot.phase != LobbyPhase::Game || !snapshot.actions.enabled || snapshot.actions.choices.empty() ||
+                snapshot.game.ended || snapshot.recovering)
+                return;
+            clock_active_ = true;
+            clock_revision_ = snapshot.actions.revision;
+            clock_base_ms_ = static_cast<int>(message.structured->clock.base_ms);
+            clock_deadline_ = now_tick_ms + message.structured->clock.total_ms;
+            clock_base_deadline_ = now_tick_ms + message.structured->clock.base_ms;
+            clock_warning_second_ = -1;
+            return;
+        }
+        if (message.structured && message.structured->kind == TableEventKind::MatchSnapshot &&
+            message.structured->snapshot && message.structured->snapshot->clock) {
+            ResetActionClock();
+            if (snapshot.phase != LobbyPhase::Game || !snapshot.actions.enabled || snapshot.actions.choices.empty() ||
+                snapshot.game.ended || snapshot.recovering)
+                return;
+            const auto &clk = *message.structured->snapshot->clock;
+            clock_active_ = true;
+            clock_revision_ = snapshot.actions.revision;
+            clock_base_ms_ = static_cast<int>(clk.base_ms);
+            clock_deadline_ = now_tick_ms + clk.total_ms;
+            clock_base_deadline_ = now_tick_ms + clk.base_ms;
+            clock_warning_second_ = -1;
+            return;
+        }
         if (message.tag != "CLOCK") return;
         ResetActionClock();
         if (snapshot.phase != LobbyPhase::Game || !snapshot.actions.enabled || snapshot.actions.choices.empty() ||
@@ -675,6 +704,178 @@ namespace tenhou {
             PresentVariantState(snapshot, live, ctx, motion, fx);
             return;
         }
+        if (message.structured) {
+            const auto &ev = *message.structured;
+            const auto local_seat = [&](const int abs) {
+                return (abs - snapshot.game.viewer_seat + 4) % 4;
+            };
+            if (ev.kind == TableEventKind::MatchSnapshot) {
+                fx.Merge(CancelResultTimer());
+                fx.stop_all_sound = true;
+                fx.preserve_intro_resume = false;
+                ResetForStopSound();
+                if (motion.cancel_animation) motion.cancel_animation();
+                match_intro_pending_ = false;
+                start_barrier_ = false;
+                start_sound_pending_ = false;
+                suppress_self_reach_ = false;
+                sound_action_revision_ = snapshot.actions.revision;
+                resume_preparation_pending_ = false;
+                show_results_ = snapshot.game.ended;
+                if (motion.refresh_preferences) motion.refresh_preferences();
+                if (motion.accept) motion.accept(snapshot.game, ReplayEvent{}, false, ctx.anim_ms);
+                if (ev.snapshot && ev.snapshot->stage == "intro") {
+                    if (original_display_ && ctx.window_visible) {
+                        auto state = OnlineTableState(snapshot.game);
+                        state.initialized = true;
+                        start_barrier_ = true;
+                        fx.intro = {OnlineIntroRequest::Kind::BeginMatch, std::move(state), snapshot.game.type};
+                        if (motion.prepare) motion.prepare();
+                    } else {
+                        fx.confirm_match_start = true;
+                    }
+                }
+                return;
+            }
+            if (ev.kind == TableEventKind::MatchAssigned) {
+                fx.cancel_intro = true;
+                match_intro_pending_ = true;
+                start_barrier_ = false;
+                start_sound_pending_ = false;
+                return;
+            }
+            if (ev.kind == TableEventKind::MatchIntroStarted) {
+                if (match_intro_pending_ && !snapshot.recovering) {
+                    match_intro_pending_ = false;
+                    if (original_display_ && ctx.window_visible) {
+                        auto state = OnlineTableState(snapshot.game);
+                        state.initialized = true;
+                        start_barrier_ = true;
+                        fx.intro = {OnlineIntroRequest::Kind::BeginMatch, std::move(state), snapshot.game.type};
+                        if (motion.prepare) motion.prepare();
+                    } else {
+                        fx.confirm_match_start = true;
+                    }
+                }
+                return;
+            }
+            if (ev.kind == TableEventKind::WinningHandSettled || ev.kind == TableEventKind::DrawSettled ||
+                ev.kind == TableEventKind::MatchEnded)
+                fx.cancel_intro = true;
+            if (ev.kind == TableEventKind::ActionWindowOpened) {
+                fx.Merge(UpdateActions(live, Snapshot(live).game.initialized));
+                fx.arrange = true;
+                return;
+            }
+            if (!snapshot.game.initialized || snapshot.recovering || !ctx.window_visible) return;
+            ReplayEvent event;
+            event.tag = ev.type;
+            switch (ev.kind) {
+                case TableEventKind::RoundStarted:
+                    fx.Merge(CancelResultTimer());
+                    suppress_self_reach_ = false;
+                    fx.stop_all_sound = true;
+                    fx.preserve_intro_resume = false;
+                    ResetForStopSound();
+                    if (motion.cancel_animation) motion.cancel_animation();
+                    event.kind = ReplayEventKind::Init;
+                    event.attributes["round_index"] = std::to_string(ev.round_index);
+                    event.attributes["honba"] = std::to_string(ev.honba);
+                    break;
+                case TableEventKind::TileDrawn:
+                    event.kind = ReplayEventKind::Draw;
+                    event.who = local_seat(ev.seat);
+                    if (ev.tile_id) event.tile = *ev.tile_id;
+                    break;
+                case TableEventKind::TileDiscarded:
+                    event.kind = ReplayEventKind::Discard;
+                    event.who = local_seat(ev.seat);
+                    if (ev.tile_id) event.tile = *ev.tile_id;
+                    break;
+                case TableEventKind::MeldResolved:
+                    event.kind = ReplayEventKind::Meld;
+                    event.who = local_seat(ev.meld.seat);
+                    event.attributes["kind"] = ev.meld.kind_name;
+                    break;
+                case TableEventKind::RiichiDeclared:
+                    event.kind = ReplayEventKind::Reach;
+                    event.who = local_seat(ev.seat);
+                    event.attributes["step"] = "1";
+                    break;
+                case TableEventKind::RiichiAccepted:
+                    event.kind = ReplayEventKind::Reach;
+                    event.who = local_seat(ev.seat);
+                    event.attributes["step"] = "2";
+                    break;
+                case TableEventKind::WinningHandSettled:
+                    event.kind = ReplayEventKind::Win;
+                    event.who = local_seat(ev.win.winner_seat);
+                    event.attributes["who"] = std::to_string(event.who);
+                    event.attributes["fromWho"] = std::to_string(local_seat(ev.win.from_seat));
+                    break;
+                case TableEventKind::DrawSettled:
+                    event.kind = ReplayEventKind::DrawEnd;
+                    break;
+                default:
+                    return;
+            }
+            const bool result = event.kind == ReplayEventKind::Win || event.kind == ReplayEventKind::DrawEnd;
+            if (!(event.kind == ReplayEventKind::Reach && event.who == 0 && suppress_self_reach_) &&
+                captions_.Accept(event)) {
+                fx.logs.push_back("ONLINE CAPTION id=" + std::to_string(ActionCaptionResource(event)) +
+                                  " who=" + std::to_string(event.who));
+            }
+            pause_ticks_ = ActionPauseTicks(event);
+            pause_after_motion_ = event.kind == ReplayEventKind::Draw;
+            const bool replaced = motion.animating ? motion.animating() : false;
+            try {
+                if (motion.accept)
+                    motion.accept(snapshot.game, event,
+                                  animation_enabled_ && !show_results_ && !opening_.Active(), ctx.anim_ms);
+                if (motion.animating && motion.animating()) {
+                    fx.logs.push_back("ONLINE ANIMATION BEGIN tag=" + event.tag + " replaced=" + std::to_string(replaced));
+                }
+            } catch (const std::exception &e) {
+                fx.logs.push_back(std::string("ONLINE ANIMATION FALLBACK ") + e.what());
+                if (motion.cancel_animation) motion.cancel_animation();
+            }
+            if (event.kind == ReplayEventKind::Draw && event.who == 0) {
+                automatic_discard_at_ = ctx.tick_ms + kAutomaticDiscardWaitMs;
+                fx.auto_discard_timer_ms = kAutomaticDiscardWaitMs;
+            } else if (event.kind == ReplayEventKind::Init || event.kind == ReplayEventKind::DrawEnd ||
+                       event.kind == ReplayEventKind::Win || (event.kind == ReplayEventKind::Discard && event.who == 0)) {
+                automatic_discard_at_ = 0;
+                fx.auto_discard_timer_ms = 0u;
+            }
+            result_pending_ = result;
+            if (result) {
+                if (opening_.Active() || snapshot.game.settlement.receipts.size() == 1) fx.stop_audio_only = true;
+                opening_.Cancel();
+                deferred_sounds_.clear();
+                fx.cancel_settlement = true;
+                if (event.kind == ReplayEventKind::DrawEnd && !show_results_) {
+                    draw_end_ticks_ = 28;
+                    queue_timer_active_ = true;
+                    if (motion.set_draw_end_slots) motion.set_draw_end_slots(0);
+                    fx.logs.push_back("ONLINE DRAW TABLE BEGIN tick=" + std::to_string(ctx.tick_ms));
+                }
+                if (event.kind == ReplayEventKind::Win && !show_results_ && !result_deadline_) {
+                    constexpr unsigned delay = 2000;
+                    result_deadline_ = ctx.tick_ms + delay;
+                    fx.result_timer_ms = delay;
+                    fx.logs.push_back("ONLINE RESULT WAIT ms=" + std::to_string(delay) +
+                                      " tick=" + std::to_string(ctx.tick_ms));
+                }
+            }
+            if (event_sound_allowed_) PlayEventSound(event, snapshot, ctx, fx);
+            if (event.kind == ReplayEventKind::Init && (animation_enabled_ || EffectsEnabled())) {
+                if (motion.begin_opening) motion.begin_opening(opening_, snapshot.game, original_display_);
+                else opening_.Begin(OnlineTableState(snapshot.game), original_display_);
+                opening_.ResumeClock(ctx.anim_ms);
+                fx.logs.push_back("ONLINE OPENING BEGIN wall=" + std::to_string(opening_.wall_tiles()));
+            }
+            return;
+        }
         if (message.tag == "RESTORED") {
             fx.stop_all_sound = true;
             fx.preserve_intro_resume = false;
@@ -889,6 +1090,46 @@ namespace tenhou {
                 ReceiveActionClock(message, snapshot, ctx.tick_ms);
                 return fx;
             }
+        }
+        if (message.structured) {
+            const auto kind = message.structured->kind;
+            if (kind == TableEventKind::MatchPaused) return fx;
+            if (kind == TableEventKind::RoundStarted || kind == TableEventKind::MatchSnapshot) {
+                if (kind == TableEventKind::RoundStarted || !snapshot.silent_recovery) {
+                    fx.reload_config_preferences = true;
+                    automatic_ = {true, false, false, false};
+                    sort_refresh_pending_ = false;
+                    if (motion.set_auto_sort) motion.set_auto_sort(true, snapshot.game);
+                    fx.logs.emplace_back("ONLINE AUTO RESET sort=1 no_call=0 tsumogiri=0 win=0");
+                }
+                if (motion.cancel_animation) motion.cancel_animation();
+            }
+            ReceiveActionClock(message, snapshot, ctx.tick_ms);
+            const bool reset = kind == TableEventKind::MatchAssigned || kind == TableEventKind::RoundStarted ||
+                               kind == TableEventKind::MatchSnapshot;
+            if (reset || snapshot.recovering || !ctx.window_visible) fx.Merge(ClearPresentationQueue(motion));
+            if (kind == TableEventKind::RoundStarted && ctx.window_visible) {
+                displayed_ = snapshot;
+                displaying_ = true;
+            }
+            const bool queued_event = kind == TableEventKind::TileDrawn || kind == TableEventKind::TileDiscarded ||
+                                      kind == TableEventKind::MeldResolved || kind == TableEventKind::DoraIndicatorRevealed ||
+                                      kind == TableEventKind::RiichiDeclared || kind == TableEventKind::RiichiAccepted ||
+                                      kind == TableEventKind::WinningHandSettled || kind == TableEventKind::DrawSettled ||
+                                      kind == TableEventKind::MatchEnded || kind == TableEventKind::ActionWindowOpened;
+            const bool now_anim = motion.animating ? motion.animating() : false;
+            if (snapshot.game.initialized && !snapshot.recovering && ctx.window_visible &&
+                (queued_event || !presentation_queue_.empty())) {
+                presentation_queue_.push_back({message, snapshot, EffectsEnabled() && ctx.audio_healthy});
+                queue_timer_active_ = true;
+                if (!opening_.Active() && !ctx.intro_active && !pause_ticks_ && !draw_end_ticks_ && !now_anim)
+                    fx.Merge(PresentationTick(live, ctx, motion));
+                return fx;
+            }
+            if (displaying_) displayed_ = snapshot;
+            event_sound_allowed_ = true;
+            PresentGameEvent(message, snapshot, live, ctx, motion, fx);
+            return fx;
         }
         if (message.tag == "RESTORE") resume_preparation_pending_ = match_intro_pending_;
         if (message.tag == "TABLEEND") {

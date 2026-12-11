@@ -47,37 +47,47 @@ public sealed partial class RiichiMatch
             int seat = winners[i]; Player p = Players[seat]; HandValue value = values[i];
             int[] before = (int[])scores.Clone(), delta = Transfers(seat, source, value, tsumo);
             int award = i == 0 ? Sticks : 0; delta[seat] += award * 1000; Sticks -= award;
-            List<int> sc = [];
-            for (int s = 0; s < 4; ++s) { scores[s] += delta[s]; sc.Add(before[s] / 100); sc.Add(delta[s] / 100); }
+            for (int s = 0; s < 4; ++s) scores[s] += delta[s];
             List<int> hand = [.. p.Hand]; if (!tsumo) hand.Add(tile); hand.Sort();
-            Dictionary<string, string> attrs = new()
-            {
-                ["who"] = Text(seat), ["fromWho"] = Text(source), ["machi"] = Text(tile), ["hai"] = List(hand),
-                ["ten"] = List([value.Fu, delta[seat] - award * 1000 - Honba * (tsumo ? (PlayerCount - 1) * 100 : 300), value.Level]),
-                ["doraHai"] = List(Dora()), ["ba"] = List([Honba, award]), ["sc"] = List(sc),
-                [value.Yakuman.Count == 0 ? "yaku" : "yakuman"] = List(value.Yakuman.Count == 0 ? value.Yaku : value.Yakuman)
-            };
-            int[] melds = p.Melds.Select(m => m.Encode()).Concat(p.Nuki.Select(t => (t << 8) | 32)).ToArray();
-            if (melds.Length > 0) attrs["m"] = List(melds);
-            if (p.Riichi) attrs["doraHaiUra"] = List(Dora(true));
-            Emit("AGARI", attrs);
+            var yaku = new List<RiichiYakuEntry>();
+            if (value.Yakuman.Count == 0)
+                for (int y = 0; y + 1 < value.Yaku.Count; y += 2)
+                    yaku.Add(new RiichiYakuEntry(value.Yaku[y], value.Yaku[y + 1]));
+            Emit("WinningHandSettled", new WinningHandSettledEvent(
+                seat,
+                source,
+                tile,
+                [.. hand],
+                p.Melds.Select(m => m.ToSnapshot()).ToArray(),
+                [.. p.Nuki],
+                value.Fu,
+                delta[seat] - award * 1000 - Honba * (tsumo ? (PlayerCount - 1) * 100 : 300),
+                value.Level,
+                Honba,
+                award,
+                [.. Dora()],
+                p.Riichi ? [.. Dora(true)] : [],
+                [.. yaku],
+                [.. value.Yakuman],
+                before,
+                delta));
         }
         End(winners.Contains(Dealer), false, first);
     }
     private void EndDraw(string reason = "")
     {
         int[] before = (int[])scores.Clone(), delta = new int[4];
-        Dictionary<string, string> attrs = [];
-        if (reason.Length > 0) attrs["type"] = reason;
+        string drawReason = reason;
         int[] ready = Enumerable.Range(0, PlayerCount).Where(s => evaluator.Waits(Players[s].Hand, PlayerCount).Length > 0).ToArray();
         int[] nagashi = Enumerable.Range(0, PlayerCount).Where(s => Players[s].River.Count > 0 && Players[s].Called.Count == 0
             && Players[s].River.All(t => Terminal(t / 4))).ToArray();
+        List<RiichiRevealedHand> revealed = [];
         if (reason.Length == 0)
         {
             if (Options.Minimum is "haneman" or "baiman" or "sanbaiman" or "yakuman") nagashi = [];
             if (nagashi.Length > 0)
             {
-                attrs["type"] = "nm";
+                drawReason = "nm";
                 foreach (int s in nagashi)
                 {
                     HandValue v = new() { Han = 5, Fu = 30, Main = 4000, Additional = s == Dealer ? 4000 : 2000 };
@@ -92,11 +102,11 @@ public sealed partial class RiichiMatch
                 int pool = PlayerCount == 3 ? 2000 : 3000;
                 for (int s = 0; s < PlayerCount; ++s) delta[s] = ready.Contains(s) ? pool / ready.Length : -pool / (PlayerCount - ready.Length);
             }
-            foreach (int s in ready) attrs["hai" + s] = List(Players[s].Hand);
+            foreach (int s in ready) revealed.Add(new RiichiRevealedHand(s, [.. Players[s].Hand]));
         }
-        List<int> sc = [];
-        for (int s = 0; s < 4; ++s) { scores[s] += delta[s]; sc.Add(before[s] / 100); sc.Add(delta[s] / 100); }
-        attrs["sc"] = List(sc); int first = events.Count; Emit("RYUUKYOKU", attrs);
+        for (int s = 0; s < 4; ++s) scores[s] += delta[s];
+        int first = events.Count;
+        Emit("DrawSettled", new DrawSettledEvent(drawReason, [.. revealed], before, delta));
         End(reason.Length > 0 || (nagashi.Length == 0 ? ready : nagashi).Contains(Dealer), true, first);
     }
     private void End(bool stays, bool drawn, int first)
@@ -107,25 +117,44 @@ public sealed partial class RiichiMatch
         bool finish = bankrupt || Options.Length == "single";
         if (Round >= (Options.Length == "south" ? 2 : 1) * PlayerCount - 1 && scores[top] >= Options.Target)
             finish |= !stays || top == Dealer;
-        if (drawn && events[first].Data.TryGetValue("type", out string? type) && type != "nm") finish = bankrupt || Options.Length == "single";
+        if (drawn && events[first].Payload is DrawSettledEvent drawEvent && drawEvent.Reason.Length > 0 && drawEvent.Reason != "nm")
+            finish = bankrupt || Options.Length == "single";
         Phase = finish ? "complete" : "ended";
         if (finish)
         {
-            MatchEvent last = events[^1];
             if (Sticks > 0)
             {
-                scores[top] += Sticks * 1000; int[] sc = last.Data["sc"].Split(',').Select(int.Parse).ToArray();
-                sc[top * 2 + 1] += Sticks * 10; last.Data["sc"] = List(sc); Sticks = 0;
+                int bonus = Sticks * 1000;
+                scores[top] += bonus;
+                Sticks = 0;
+                MatchEvent last = events[^1];
+                if (last.Payload is WinningHandSettledEvent lastWin)
+                {
+                    int[] updatedDelta = (int[])lastWin.ScoreDelta.Clone();
+                    updatedDelta[top] += bonus;
+                    events[^1] = last with { Payload = lastWin with { ScoreDelta = updatedDelta } };
+                }
+                else if (last.Payload is DrawSettledEvent lastDraw)
+                {
+                    int[] updatedDelta = (int[])lastDraw.ScoreDelta.Clone();
+                    updatedDelta[top] += bonus;
+                    events[^1] = last with { Payload = lastDraw with { ScoreDelta = updatedDelta } };
+                }
             }
             int[] order = Enumerable.Range(0, PlayerCount).OrderByDescending(s => scores[s]).ToArray();
             int[] uma = PlayerCount == 3 ? [20, 0, -20] : [20, 10, -10, -20]; double[] points = new double[4];
             for (int rank = 0; rank < PlayerCount; ++rank)
                 points[order[rank]] = (scores[order[rank]] - Options.Target) / 1000.0 + uma[rank]
                     + (rank == 0 ? PlayerCount * (Options.Target - Options.Starting) / 1000.0 : 0);
-            string owari = string.Join(',', Enumerable.Range(0, 4).SelectMany(s => new[]
-                { Text(scores[s] / 100), points[s].ToString("0.######", CultureInfo.InvariantCulture) }));
-            for (int i = first; i < events.Count; ++i) events[i].Data["owari"] = owari;
-            Emit("PROF");
+            var standings = Enumerable.Range(0, 4).Select(s => new RiichiFinalStanding(s, scores[s], points[s])).ToArray();
+            for (int i = first; i < events.Count; ++i)
+            {
+                if (events[i].Payload is WinningHandSettledEvent win)
+                    events[i] = events[i] with { Payload = win with { FinalStandings = standings } };
+                else if (events[i].Payload is DrawSettledEvent draw)
+                    events[i] = events[i] with { Payload = draw with { FinalStandings = standings } };
+            }
+            Emit("MatchEnded", new MatchEndedEvent(standings));
         }
         claims.Clear(); responses.Clear();
     }
@@ -148,7 +177,7 @@ public sealed partial class RiichiMatch
         {
             MatchAction? win = options.FirstOrDefault(a => a.Kind == kind); if (win is not null) return win;
         }
-        if (Phase == "claims") return new("skip");
+        if (Phase == "claims") return new MatchAction("skip");
         Player p = Players[seat]; int[] visible = Counts(p.Hand);
         foreach (Player q in Players)
             foreach (int t in q.Nuki.Concat(q.River.Where(t => !q.Called.Contains(t))).Concat(q.Melds.SelectMany(m => m.Tiles))) ++visible[t / 4];

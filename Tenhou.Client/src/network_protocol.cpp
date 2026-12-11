@@ -1,5 +1,7 @@
 #include "network_protocol_internal.hpp"
 #include "monotonic_clock.hpp"
+#include "platform_wire.hpp"
+#include "table_event.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -62,6 +64,136 @@ namespace tenhou {
         return replies;
     }
 
+    std::vector<std::string> LobbySession::ReceiveStructured(const TableEvent &event) {
+        auto next = *this;
+        auto replies = next.ApplyStructured(event);
+        *this = std::move(next);
+        return replies;
+    }
+
+    std::vector<std::string> LobbySession::ApplyStructured(const TableEvent &ev) {
+        if (snapshot.phase == LobbyPhase::Disconnected || snapshot.phase == LobbyPhase::Error ||
+            snapshot.phase == LobbyPhase::Resolving || snapshot.phase == LobbyPhase::Connecting)
+            Fail("Message outside connected session");
+        ++snapshot.received;
+        snapshot.last_tag = ev.type;
+        const auto phase = snapshot.phase;
+        auto mark_complete = [&]() {
+            snapshot.phase = LobbyPhase::MatchComplete;
+            snapshot.last_settlement = game_.state.settlement;
+            snapshot.last_result_red = (game_.state.type & 2) == 0;
+            snapshot.last_result_dealer = game_.state.dealer;
+            snapshot.last_result_honba = game_.state.honba;
+            snapshot.last_result_sticks = game_.state.sticks;
+            for (int i = 0; i < 4; ++i) snapshot.last_result_names[i] = game_.state.players[i].name;
+            if (phase != LobbyPhase::MatchComplete) {
+                ++snapshot.lobby_revision;
+                snapshot.match_result = "Match complete | " + game_.state.result;
+                for (int i = 0; i < 4; ++i)
+                    snapshot.match_result += " | Seat " + std::to_string(i) + ": " +
+                                             std::to_string(game_.state.players[i].score);
+                if (!game_.state.final_scores.empty())
+                    snapshot.match_result += " | Final scores / points: " + game_.state.final_scores;
+            }
+        };
+
+        if (ev.kind == TableEventKind::ActionClockChanged) return {};
+        if (ev.kind == TableEventKind::MatchPaused) {
+            snapshot.table_paused = ev.paused;
+            if (game_.state.started) {
+                game_.ReceiveStructured(ev);
+                snapshot.game = game_.state;
+            }
+            return {};
+        }
+        if (ev.kind == TableEventKind::MatchSnapshot) {
+            if (!ev.snapshot) Fail("Empty MatchSnapshot");
+            const auto &snap = *ev.snapshot;
+            snapshot.structured_riichi = true;
+            snapshot.variant_active = false;
+            snapshot.variant_state.clear();
+            snapshot.exit_table = snap.match_id;
+            snapshot.exit_allowed = snap.assigned.exit_allowed;
+            snapshot.ranked = snap.assigned.ranked;
+            snapshot.exit_pending = false;
+            snapshot.table_paused = snap.paused;
+            snapshot.native_window = snap.action_window ? snap.action_window->window_id : 0;
+            snapshot.match_type = snap.assigned.reservation_type ? snap.assigned.reservation_type : snap.assigned.display_flags;
+            if (snapshot.origin_lobby) {
+                snapshot.origin_lobby->Cancel();
+                snapshot.origin_pending.clear();
+                snapshot.origin_error.clear();
+            }
+            game_.ReceiveStructured(ev);
+            actions_.ReceiveStructured(ev, game_.state);
+            snapshot.game = game_.state;
+            snapshot.actions = actions_.snapshot;
+            snapshot.recovering = false;
+            resume_connection = false;
+            if (snap.stage == "complete" || game_.state.complete) {
+                mark_complete();
+                return {};
+            }
+            snapshot.phase = LobbyPhase::Game;
+            if (interactive_games && snap.stage == "gok")
+                return {EncodePlatformBarrier("AcknowledgeMatchAssignment", snap.match_id)};
+            if (interactive_games && snap.stage == "intro")
+                return {EncodePlatformBarrier("AcknowledgeMatchIntro", snap.match_id)};
+            return {};
+        }
+        if (ev.kind == TableEventKind::MatchAssigned) {
+            if (match_games && !snapshot.recovering && phase != LobbyPhase::Matching && phase != LobbyPhase::Cancelling)
+                Fail("MatchAssigned outside an active match request");
+            if (snapshot.origin_lobby) {
+                if (ev.assigned.lobby != snapshot.lobby || !snapshot.origin_lobby->Reserved(ev.assigned.reservation_type))
+                    Fail("MatchAssigned did not select a confirmed reservation");
+                snapshot.origin_lobby->Cancel();
+                snapshot.origin_pending.clear();
+                snapshot.origin_error.clear();
+            }
+            snapshot.structured_riichi = true;
+            snapshot.variant_active = false;
+            snapshot.variant_state.clear();
+            snapshot.exit_table = ev.assigned.match_id;
+            snapshot.exit_allowed = ev.assigned.exit_allowed;
+            snapshot.ranked = ev.assigned.ranked;
+            snapshot.exit_pending = false;
+            snapshot.target_lobby.clear();
+            snapshot.match_type = ev.assigned.reservation_type ? ev.assigned.reservation_type : ev.assigned.display_flags;
+            ++snapshot.lobby_revision;
+            game_.ReceiveStructured(ev);
+            actions_.ReceiveStructured(ev, game_.state);
+            snapshot.game = game_.state;
+            snapshot.actions = actions_.snapshot;
+            snapshot.phase = snapshot.recovering ? LobbyPhase::AwaitRecovery : LobbyPhase::Game;
+            if (interactive_games && !snapshot.recovering)
+                return {EncodePlatformBarrier("AcknowledgeMatchAssignment", ev.match_id)};
+            return {};
+        }
+        if (ev.kind == TableEventKind::ActionWindowOpened) {
+            if (phase != LobbyPhase::Game && phase != LobbyPhase::AwaitRecovery)
+                Fail("ActionWindowOpened outside active game");
+            snapshot.native_window = ev.action_window.window_id;
+            actions_.ReceiveStructured(ev, game_.state);
+            snapshot.actions = actions_.snapshot;
+            return {};
+        }
+        if (phase != LobbyPhase::Game && phase != LobbyPhase::AwaitRecovery &&
+            !(phase == LobbyPhase::MatchComplete && ev.kind == TableEventKind::MatchEnded))
+            Fail("Structured game event outside active game");
+        game_.ReceiveStructured(ev);
+        actions_.ReceiveStructured(ev, game_.state);
+        snapshot.game = game_.state;
+        snapshot.actions = actions_.snapshot;
+        if (match_games && game_.state.complete &&
+            (ev.kind == TableEventKind::MatchEnded || phase == LobbyPhase::MatchComplete)) {
+            mark_complete();
+        }
+        if (ev.kind == TableEventKind::MatchIntroStarted && interactive_games && !snapshot.recovering)
+            return {EncodePlatformBarrier("AcknowledgeMatchIntro", ev.match_id)};
+        return {};
+    }
+
     std::vector<std::string> LobbySession::Apply(const NetworkMessage &message) {
         const auto &tag = message.tag;
         if (snapshot.phase == LobbyPhase::Disconnected || snapshot.phase == LobbyPhase::Error || snapshot.phase ==
@@ -100,6 +232,26 @@ namespace tenhou {
         }
         if (snapshot.native_service) {
             if (origin_lobby && ApplyOriginLobby(message)) return {};
+            if (snapshot.platform_json && tag == "PANEL") {
+                const auto panel = Attribute(message, "panel");
+                const auto reason = Attribute(message, "reason");
+                if (panel != "ranked" && panel != "practice") Fail("Invalid platform lobby panel");
+                snapshot.native_pending.clear();
+                if (!reason.empty()) {
+                    snapshot.native_error = snapshot.origin_error = reason;
+                    return {};
+                }
+                origin_lobby = panel == "ranked";
+                snapshot.origin_lobby.reset();
+                snapshot.origin_error.clear();
+                snapshot.native_error.clear();
+                snapshot.target_lobby.clear();
+                snapshot.room_settings.clear();
+                snapshot.phase = LobbyPhase::AwaitLobby;
+                origin_epoch_ = room_ = 0;
+                ++snapshot.lobby_revision;
+                return {};
+            }
             if (tag == "READYACK") {
                 // STARTREADY can be acknowledged after the initial VSTATE offers.
                 // Only NEXTREADY consumes an action; opening acknowledgements do not.
@@ -388,6 +540,8 @@ namespace tenhou {
                 actions_.snapshot.revision = revision;
                 snapshot.game = {};
                 snapshot.actions = actions_.snapshot;
+                snapshot.structured_riichi = false;
+                snapshot.exit_table.clear();
                 snapshot.phase = LobbyPhase::Lobby;
                 snapshot.target_lobby.clear();
                 ++snapshot.lobby_revision;

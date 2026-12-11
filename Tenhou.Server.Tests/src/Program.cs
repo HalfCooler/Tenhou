@@ -88,11 +88,11 @@ internal static partial class Program
         }
         for (int i = 0; i < match.Events.Count; ++i)
         {
-            MatchEvent expected = match.Events[i]; Dictionary<string, string> attrs = new(expected.Data);
+            MatchEvent expected = match.Events[i]; (string tag, Dictionary<string, string> attrs) = Wire.ToLegacyRiichi(expected);
             foreach ((int seat, int hint) in expected.Hints) if (hint != 0) attrs["_h" + seat] = hint.ToString();
-            var left = Normalize(expected.Kind, attrs).OrderBy(e => e.Key).ToArray();
+            var left = Normalize(tag, attrs).OrderBy(e => e.Key).ToArray();
             var right = Normalize(actual[i].Tag, actual[i].Attributes).OrderBy(e => e.Key).ToArray();
-            Check(expected.Kind == actual[i].Tag && left.SequenceEqual(right), "Native event differs at " + i + " " + expected.Kind
+            Check(tag == actual[i].Tag && left.SequenceEqual(right), "Native event differs at " + i + " " + tag
                 + "\nC#: " + JsonSerializer.Serialize(left) + "\nC++: " + JsonSerializer.Serialize(right));
         }
         Check(actual[^1].Get("scores") == string.Join(',', match.Scores) && actual[^1].Get("phase") == match.Phase, "Native final state differs");
@@ -341,7 +341,7 @@ internal static partial class Program
             else throw new ArgumentException("Unknown test option");
         }
         try { VariantChecks.Scoring(); VariantChecks.Games(); Rules(oracle); await Integration(nativeClient);
-            await OriginLobbyChecks(nativeClient); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
+            await OriginLobbyChecks(nativeClient); await PlatformJsonChecks(); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
     }
 }
