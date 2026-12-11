@@ -54,7 +54,7 @@ $frame = Get-Content -Encoding utf8 -LiteralPath .\build\origin-capture\capture-
 
 ## 观察点和证据范围
 
-- 原版为 Windows 版 `130/0005`。`tenhou.exe` SHA-256 为 `96164cdb63e043541c27572a22b895072a8f9a0a0ee97d877a3cb340e327ffe6`，与第 3、4 阶段一致。出站观察原版游戏套接字的 `send`，`0x415ADF–0x415AE8` 扫描 NUL 并以含 NUL 的长度发起调用。入站观察原版完成 NUL 分帧后从 `0x415F48` 发出的 `SendMessageA(0x8209)`。`0x415F12` 比较 `buf[ESI]` 与零，分派返回后 `0x415F51` 用 `ESI + 1` 推进接收缓冲区。原始模式据此复制双向消息及其 NUL。记录包含本机带时区的毫秒时间、方向、序号和进程附加批次。 [出站调用点](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L36925) · [入站分帧与分派](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L37371)
+- 原版为 Windows 版 `130/0005`。`tenhou.exe` SHA-256 为 `96164cdb63e043541c27572a22b895072a8f9a0a0ee97d877a3cb340e327ffe6`。出站观察原版游戏套接字的 `send`，`0x415ADF–0x415AE8` 扫描 NUL 并以含 NUL 的长度发起调用。入站观察原版完成 NUL 分帧后从 `0x415F48` 发出的 `SendMessageA(0x8209)`。`0x415F12` 比较 `buf[ESI]` 与零，分派返回后 `0x415F51` 用 `ESI + 1` 推进接收缓冲区。原始模式据此复制双向消息及其 NUL。记录包含本机带时区的毫秒时间、方向、序号和进程附加批次。 [出站调用点](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L36925) · [入站分帧与分派](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L37371)
 - 脱敏模式在原版进程内先按标签和字段筛选再写出。账号、认证值、玩家名、会员有效期、牌谱标识等仅记录是否存在。`CHAT` 保留房号与普通房切换命令，聊天正文省略。`LN` 保留计数向量编码，`RANKING v2` 和 `RANK v2` 保留数字列表，`RANKING rankingcs` 仅记录是否存在。牌局消息保留牌实体、分数、拔牌、副露及恢复相关数字字段。未识别的消息记为 `UNKNOWN`。两种模式均将读取异常记为 `gap`。
 - 出站覆盖原版游戏套接字的发送请求。入站覆盖原版已完成 NUL 分帧并分派的消息。`detach` 表示观察进程退出或解除附加。断线提示和恢复动作可用 `mark` 记录。
 

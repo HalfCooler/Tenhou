@@ -23,19 +23,19 @@ Windows C++17 客户端，以原版 `Tenhou.Client.Origin/tenhou/tenhou.exe`（W
 
 原生 CMake 工程位于 `Tenhou.Client/CMakeLists.txt`，按单向依赖划分：
 
-- `tenhou_resources`：`_obj2.dat` / `_obj3.dat` / `_res2.dat`、花牌覆盖、内嵌阴影与字体资产加载。
+- `tenhou_resources`：4 档原生材质与阴影包、`_res2.dat`、花牌/实用精灵覆盖、构建期静态内嵌资产、纯 C++ `ini_store` 与 SHA-256。
 - `tenhou_replay`：立直牌谱解析、回放状态机与结算数据（无 UI 依赖）。
-- `tenhou_network`：网络分帧、官方/自建大厅会话、在线牌局、变体快照及纯 C++ 大厅模型与计时。
-- `tenhou_presenter`：牌面几何目录、手牌理牌/拖拽/命中投影、结算与牌桌演出编排（脱离 `HWND`/`HDC`/GDI+）。
-- `tenhou_text`：[TrueType 文字目录](../../Tenhou.Client/assets/text/README.md) 驱动的私有字体排版、特效栅格化与最终尺寸合成（`FinalScene`）。
-- `tenhou_table`：牌桌场景几何、发牌/飞牌动画、牌面阴影、Direct2D / GDI 后端与音频调度。在线与回放共用 `TableRenderFrame` 和 `ITableCanvasRenderer`；牌桌默认走 Direct2D 1.1 + D3D11（截图/结算取样经 staging 纹理回读），字体沿用 `TextRenderer` 预乘 BGRA 光栅，保留 GDI 兼容路径。
-- `tenhou_rebuild`：Win32 主窗口壳层、欢迎页、大厅、牌桌与结算视图。
+- `tenhou_network`：独立 I/O 线程网络栈（`getaddrinfo` + `WSAPoll`）、官方/自建大厅会话、在线牌局、变体快照及纯 C++ 大厅模型与计时。
+- `tenhou_presenter`：牌面几何目录、手牌理牌/拖拽/命中投影、结算与牌桌演出编排、声明式 `SettingsSchema` 及 4 个纯 C++ ViewModel（脱离 `HWND`/`HDC`/GDI+）。
+- `tenhou_text`：平台无关 `ITextRasterizer` 接口与 [TrueType 文字目录](../../Tenhou.Client/assets/text/README.md) 驱动的私有字体排版、特效栅格化与最终尺寸合成（`FinalScene`）。
+- `tenhou_table`：牌桌场景几何、发牌/飞牌动画、增量牌面阴影、Direct2D 1.1 + DirectWrite 共享画布（`D2DCanvas`）、`D2DTableRenderer` / `GdiTableRenderer` 后端与 `miniaudio`（WASAPI）音频调度。
+- `tenhou_rebuild`：Win32 主窗口壳层，以及已接入 Direct2D 1.1 + DirectWrite 的欢迎页、大厅、匹配、开局、候选弹窗、牌桌与结算视图。
 
 ## 相关文档
 
-- [客户端现代化路线与 Phase A 记录](MODERNIZATION-PLAN.md)
-- [解耦与 Direct2D 迁移路线](DECOUPLING-PLAN.md)
-- [牌桌渲染迁移收益调研](RENDERING-MIGRATION.md)
+- [天凤 Windows 官方连接协议](OFFICIAL-PROTOCOL.md)
+- [现代化路线与架构备忘](MODERNIZATION-PLAN.md)
+- [渲染取证与性能基准](RENDERING-MIGRATION.md)
 - [原版对局采集清单](ORIGIN.md)
 - [原版会话采集工具](ORIGIN-SESSION-CAPTURE.md)
 - [TrueType 文字目录](../../Tenhou.Client/assets/text/README.md)

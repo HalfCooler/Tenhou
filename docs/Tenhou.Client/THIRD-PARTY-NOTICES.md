@@ -17,8 +17,6 @@ zlib DLL or network fetch is required during builds.
 - Source: https://github.com/lietxia/mahjong_graphic
 - Commit: `3e275804ff58325306710bef3a7406860444bc6a`
 
-Native 4-tier pre-rendered 3D mahjong tile and shadow packs (`1024×768`, `1440×1080`, `1920×1440`, `2640×1980`) in `Tenhou.Client/assets/packs/` and `Tenhou.Client/assets/shadows/` are bundled under C-EGG authorization granted to the project owner.
-
 The repository root's `Build-Tenhou.ps1` configures local tools and dispatches the project build scripts.
 Shared build functions discover MSVC through vswhere and CMake through PATH.
 
