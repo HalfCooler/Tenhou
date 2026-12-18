@@ -24,7 +24,9 @@ namespace tenhou {
         std::filesystem::path config_directory;
         std::filesystem::path resource_directory;
         std::filesystem::path replay;
-        bool offline_lobby = false, service_lobby = false, legacy_service = false;
+        std::string official_host;
+        std::uint16_t official_port = 0;
+        bool offline_lobby = false, service_lobby = false, legacy_service = false, official_auto_login = false;
         int initial_width = 0, initial_height = 0;
     };
 

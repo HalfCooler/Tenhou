@@ -289,7 +289,10 @@ namespace tenhou {
         }
 
         bool QueueTimerNeeded() const { return queue_timer_active_; }
-        bool ClockTimerNeeded() const { return clock_active_ && clock_deadline_ != 0; }
+        bool ClockTimerNeeded() const {
+            return clock_active_ && (clock_server_driven_ ? clock_deadline_ != 0 : origin_clock_next_tick_ms_ != 0);
+        }
+        int origin_clock_reserve_ms() const { return origin_clock_reserve_ms_; }
         bool AutoTimerNeeded(const LobbySnapshot &live) const;
 
         bool LocalTableInput(const LobbySnapshot &live, bool intro_active) const;
@@ -347,6 +350,13 @@ namespace tenhou {
         std::optional<unsigned> PopDeferredSound(bool intro_active);
 
     private:
+        void ConfigureOriginClock(unsigned game_type, bool reset_reserve);
+        void StartOriginActionClock(const LobbySnapshot &snapshot, std::uint64_t now_tick_ms,
+                                    bool can_add_reserve, bool riichi_rearm);
+        void CloseOriginActionClock(bool award_reserve);
+        void SyncOriginActionClock(const LobbySnapshot &snapshot, const LobbySnapshot &live,
+                                   const OnlineSequencerContext &ctx);
+        std::optional<std::size_t> SelectTimeoutAction(const LobbySnapshot &live) const;
         void ReceiveActionClock(const NetworkMessage &message, const LobbySnapshot &snapshot,
                                 std::uint64_t now_tick_ms);
         void PresentGameEvent(const NetworkMessage &message, const LobbySnapshot &snapshot,
@@ -388,11 +398,20 @@ namespace tenhou {
         std::uint64_t action_revision_ = 0;
         std::string action_filter_ = "discard";
         bool clock_active_ = false;
+        bool clock_server_driven_ = false;
         std::uint64_t clock_deadline_ = 0;
         int clock_base_ms_ = -1;
         std::uint64_t clock_base_deadline_ = 0;
         int clock_warning_second_ = -1;
         std::uint64_t clock_revision_ = 0;
+        std::string clock_last_text_;
+        int origin_clock_base_limit_ms_ = 5000;
+        int origin_clock_reserve_limit_ms_ = 10000;
+        int origin_clock_reserve_ms_ = 10000;
+        int origin_clock_base_ms_ = 0;
+        int origin_clock_show_threshold_ms_ = 0;
+        bool origin_clock_can_add_reserve_ = false;
+        std::uint64_t origin_clock_next_tick_ms_ = 0;
         std::array<bool, 4> automatic_{true, false, false, false};
         bool sort_refresh_pending_ = false;
         std::uint64_t automatic_discard_at_ = 0;

@@ -744,52 +744,69 @@ namespace tenhou {
             }
             if (!input.countdown.empty()) {
                 int right = 0, top = 0;
-                for (const auto &tile: frame.tiles) {
-                    if (tile.tile.direction == 0 && std::string_view(tile.tile.role) == "hand") {
-                        const auto &image = tiles.Get(tile.tile, frame.red_tiles).image;
-                        if (tile.x + image.width > right) {
-                            right = tile.x + image.width;
-                            top = tile.y;
+                const int tw = frame.destination.right - frame.destination.left;
+                const int th = frame.destination.bottom - frame.destination.top;
+                if (tw > 0 && th > 0) {
+                    for (const auto &button: frame.buttons) {
+                        if (button.id == 5128) {
+                            right = (button.viewport_rect.right - frame.destination.left) * width / tw;
+                            top = (button.viewport_rect.bottom - frame.destination.top) * h / th -
+                                  std::max(10, static_cast<int>(10 * unit));
+                            break;
                         }
                     }
                 }
-                active_countdown = input.countdown + ':' + std::to_string(right) + ',' + std::to_string(top);
-                if (!countdown_texture || countdown_stamp != active_countdown) {
-                    ++bench_stats.interaction_rebuilds;
-                    const auto clock_font = CreateFontW(
-                        -std::max(8, static_cast<int>(9 * unit)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
-                        DEFAULT_PITCH, L"Arial");
-                    const auto wide = Utf8ToWide(input.countdown);
-                    const int length = static_cast<int>(wide.size());
-                    SIZE size{};
-                    if (const HDC measure = CreateCompatibleDC(nullptr)) {
-                        const auto old = SelectObject(measure, clock_font ? clock_font : GetStockObject(DEFAULT_GUI_FONT));
-                        GetTextExtentPoint32W(measure, wide.c_str(), length, &size);
-                        SelectObject(measure, old);
-                        DeleteDC(measure);
+                if (right <= 0) {
+                    for (const auto &tile: frame.tiles) {
+                        if (tile.tile.direction == 0 && std::string_view(tile.tile.role) == "hand") {
+                            const auto &image = tiles.Get(tile.tile, frame.red_tiles).image;
+                            if (tile.x + image.width > right) {
+                                right = tile.x + image.width;
+                                top = tile.y;
+                            }
+                        }
                     }
-                    const int x = std::min(right + std::max(2, static_cast<int>(2 * unit)),
-                                           width - static_cast<int>(size.cx) - 3);
-                    const int bx = std::max(0, x - 2);
-                    const int by = std::max(0, top - 2);
-                    const int br = std::min(width, x + static_cast<int>(size.cx) + 3);
-                    const int bb = std::min(h, top + static_cast<int>(size.cy) + 3);
-                    countdown_texture = RenderOverlayBox(bx, by, br - bx, bb - by, [&](const HDC hdc) {
-                        const auto old = SelectObject(hdc, clock_font ? clock_font : GetStockObject(DEFAULT_GUI_FONT));
-                        SetBkMode(hdc, TRANSPARENT);
-                        SetTextColor(hdc, RGB(0, 0, 0));
-                        TextOutW(hdc, x - 1, top, wide.c_str(), length);
-                        TextOutW(hdc, x + 1, top, wide.c_str(), length);
-                        TextOutW(hdc, x, top - 1, wide.c_str(), length);
-                        TextOutW(hdc, x, top + 1, wide.c_str(), length);
-                        SetTextColor(hdc, RGB(255, 255, 255));
-                        TextOutW(hdc, x, top, wide.c_str(), length);
-                        SelectObject(hdc, old);
-                    });
-                    if (clock_font) DeleteObject(clock_font);
-                    countdown_x = bx; countdown_y = by;
-                    countdown_stamp = active_countdown;
+                }
+                if (right > 0) {
+                    active_countdown = input.countdown + ':' + std::to_string(right) + ',' + std::to_string(top);
+                    if (!countdown_texture || countdown_stamp != active_countdown) {
+                        ++bench_stats.interaction_rebuilds;
+                        const auto clock_font = CreateFontW(
+                            -std::max(8, static_cast<int>(9 * unit)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
+                            DEFAULT_PITCH, L"Arial");
+                        const auto wide = Utf8ToWide(input.countdown);
+                        const int length = static_cast<int>(wide.size());
+                        SIZE size{};
+                        if (const HDC measure = CreateCompatibleDC(nullptr)) {
+                            const auto old = SelectObject(measure, clock_font ? clock_font : GetStockObject(DEFAULT_GUI_FONT));
+                            GetTextExtentPoint32W(measure, wide.c_str(), length, &size);
+                            SelectObject(measure, old);
+                            DeleteDC(measure);
+                        }
+                        const int x = std::min(right + std::max(2, static_cast<int>(2 * unit)),
+                                               width - static_cast<int>(size.cx) - 3);
+                        const int y = std::clamp(top, 1, std::max(1, h - static_cast<int>(size.cy) - 2));
+                        const int bx = std::max(0, x - 2);
+                        const int by = std::max(0, y - 2);
+                        const int br = std::min(width, x + static_cast<int>(size.cx) + 3);
+                        const int bb = std::min(h, y + static_cast<int>(size.cy) + 3);
+                        countdown_texture = RenderOverlayBox(bx, by, br - bx, bb - by, [&](const HDC hdc) {
+                            const auto old = SelectObject(hdc, clock_font ? clock_font : GetStockObject(DEFAULT_GUI_FONT));
+                            SetBkMode(hdc, TRANSPARENT);
+                            SetTextColor(hdc, RGB(0, 0, 0));
+                            TextOutW(hdc, x - 1, y, wide.c_str(), length);
+                            TextOutW(hdc, x + 1, y, wide.c_str(), length);
+                            TextOutW(hdc, x, y - 1, wide.c_str(), length);
+                            TextOutW(hdc, x, y + 1, wide.c_str(), length);
+                            SetTextColor(hdc, RGB(255, 255, 255));
+                            TextOutW(hdc, x, y, wide.c_str(), length);
+                            SelectObject(hdc, old);
+                        });
+                        if (clock_font) DeleteObject(clock_font);
+                        countdown_x = bx; countdown_y = by;
+                        countdown_stamp = active_countdown;
+                    }
                 }
             }
         }

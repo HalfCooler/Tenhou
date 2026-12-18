@@ -178,6 +178,12 @@ namespace tenhou {
                                                       const std::uint64_t now_tick_ms) const {
         if (!clock_active_ || clock_revision_ != snapshot.actions.revision || !snapshot.actions.pending.empty())
             return {};
+        if (!clock_server_driven_) {
+            if (origin_clock_base_ms_ > origin_clock_show_threshold_ms_ || origin_clock_base_ms_ < 0)
+                return {};
+            return std::to_string(origin_clock_base_ms_ / 1000) + "+" +
+                   std::to_string(std::max(0, origin_clock_reserve_ms_) / 1000);
+        }
         if (!clock_deadline_) return "\xE2\x88\x9E+0";
         const auto remaining = clock_deadline_ > now_tick_ms ? clock_deadline_ - now_tick_ms : 0;
         const auto base = clock_base_ms_ < 0
@@ -255,9 +261,99 @@ namespace tenhou {
     OnlineSequencerEffects OnlineTableSequencer::ResetActionClock() {
         OnlineSequencerEffects fx;
         clock_active_ = false;
+        clock_server_driven_ = false;
         clock_deadline_ = 0;
         clock_warning_second_ = -1;
+        clock_last_text_.clear();
+        origin_clock_base_ms_ = 0;
+        origin_clock_show_threshold_ms_ = 0;
+        origin_clock_can_add_reserve_ = false;
+        origin_clock_next_tick_ms_ = 0;
         return fx;
+    }
+
+    void OnlineTableSequencer::ConfigureOriginClock(const unsigned game_type, const bool reset_reserve) {
+        // tenhou.exe.c:92022-92047: Soku (0x40) or special non-hanchan (0x600 & !0x08) uses 3+5, else 5+10.
+        const bool fast = (game_type & 0x600u) == 0 ? ((game_type & 0x40u) != 0) : ((~game_type & 8u) != 0);
+        origin_clock_base_limit_ms_ = fast ? 3000 : 5000;
+        origin_clock_reserve_limit_ms_ = fast ? 5000 : 10000;
+        if (reset_reserve) origin_clock_reserve_ms_ = origin_clock_reserve_limit_ms_;
+    }
+
+    void OnlineTableSequencer::StartOriginActionClock(const LobbySnapshot &snapshot, const std::uint64_t now_tick_ms,
+                                                      const bool can_add_reserve, const bool riichi_rearm) {
+        ConfigureOriginClock(snapshot.game.type, false);
+        clock_active_ = true;
+        clock_server_driven_ = false;
+        clock_revision_ = snapshot.actions.revision;
+        clock_deadline_ = 0;
+        clock_warning_second_ = -1;
+        clock_last_text_.clear();
+        origin_clock_base_ms_ = origin_clock_base_limit_ms_;
+        origin_clock_show_threshold_ms_ = origin_clock_base_limit_ms_ - (riichi_rearm ? 250 : 1000);
+        origin_clock_can_add_reserve_ = can_add_reserve;
+        origin_clock_next_tick_ms_ = now_tick_ms + 1000;
+    }
+
+    void OnlineTableSequencer::CloseOriginActionClock(const bool award_reserve) {
+        if (clock_active_ && !clock_server_driven_) {
+            // tenhou.exe.c:114197-114203 (WM_CLOSE on WC_ITEM_COUNT):
+            // Acting before the first 1000ms tick on self draw replenishes +1000ms up to reserve limit.
+            if (award_reserve && origin_clock_can_add_reserve_ &&
+                origin_clock_show_threshold_ms_ < origin_clock_base_ms_ &&
+                origin_clock_reserve_ms_ < origin_clock_reserve_limit_ms_) {
+                origin_clock_reserve_ms_ = std::min(origin_clock_reserve_limit_ms_, origin_clock_reserve_ms_ + 1000);
+            }
+        }
+        ResetActionClock();
+    }
+
+    void OnlineTableSequencer::SyncOriginActionClock(const LobbySnapshot &snapshot, const LobbySnapshot &live,
+                                                     const OnlineSequencerContext &ctx) {
+        if (!snapshot.official || snapshot.variant_active) return;
+        if (ctx.intro_active || opening_.Active() || start_barrier_ || !presentation_queue_.empty()) return;
+        if (snapshot.phase != LobbyPhase::Game || !snapshot.actions.enabled || !snapshot.actions.pending.empty() ||
+            snapshot.actions.choices.empty() || snapshot.game.ended || snapshot.recovering ||
+            live.table_paused || show_results_ || snapshot.actions.revision != live.actions.revision)
+            return;
+        const bool playable_action = std::any_of(snapshot.actions.choices.begin(), snapshot.actions.choices.end(),
+                                                 [](const OnlineAction &c) { return c.kind != "next"; });
+        if (!playable_action) return;
+        if (clock_active_ && clock_revision_ == snapshot.actions.revision) return;
+        const bool has_skip = std::any_of(snapshot.actions.choices.begin(), snapshot.actions.choices.end(),
+                                          [](const OnlineAction &c) { return c.kind == "skip"; });
+        const bool can_add_reserve = !has_skip && snapshot.game.players[0].drawn_tile >= 0 &&
+                                     action_filter_ != "riichi";
+        StartOriginActionClock(snapshot, ctx.tick_ms, can_add_reserve, false);
+    }
+
+    std::optional<std::size_t> OnlineTableSequencer::SelectTimeoutAction(const LobbySnapshot &live) const {
+        // tenhou.exe.c:84264-84290 (case 0xfb8):
+        // If cancel/pass button (0xfb7 / "skip") exists, pass; otherwise scan TEHAI0 right-to-left
+        // (drawn tile first if present, then rightmost hand tile) and discard the first playable tile.
+        const auto &choices = live.actions.choices;
+        for (std::size_t i = 0; i < choices.size(); ++i)
+            if (choices[i].kind == "skip") return i;
+
+        const std::string kind = action_filter_ == "riichi" ? "riichi" : "discard";
+        const auto find_tile_choice = [&](const int tile) -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < choices.size(); ++i)
+                if (choices[i].kind == kind && choices[i].tiles.size() == 1 && choices[i].tiles[0] == tile)
+                    return i;
+            return std::nullopt;
+        };
+
+        const auto &self = live.game.players[0];
+        if (self.drawn_tile >= 0) {
+            if (const auto idx = find_tile_choice(self.drawn_tile)) return idx;
+        }
+        for (auto it = self.known_hand.rbegin(); it != self.known_hand.rend(); ++it) {
+            if (*it == self.drawn_tile) continue;
+            if (const auto idx = find_tile_choice(*it)) return idx;
+        }
+        for (std::size_t i = choices.size(); i-- > 0;)
+            if (choices[i].kind == kind) return i;
+        return std::nullopt;
     }
 
     void OnlineTableSequencer::ResetForStopSound() {
@@ -327,6 +423,7 @@ namespace tenhou {
                 snapshot.game.ended || snapshot.recovering)
                 return;
             clock_active_ = true;
+            clock_server_driven_ = true;
             clock_revision_ = snapshot.actions.revision;
             clock_base_ms_ = static_cast<int>(message.structured->clock.base_ms);
             clock_deadline_ = now_tick_ms + message.structured->clock.total_ms;
@@ -342,6 +439,7 @@ namespace tenhou {
                 return;
             const auto &clk = *message.structured->snapshot->clock;
             clock_active_ = true;
+            clock_server_driven_ = true;
             clock_revision_ = snapshot.actions.revision;
             clock_base_ms_ = static_cast<int>(clk.base_ms);
             clock_deadline_ = now_tick_ms + clk.total_ms;
@@ -361,6 +459,7 @@ namespace tenhou {
         const auto parsed = std::from_chars(text.data(), text.data() + text.size(), ms);
         if (parsed.ec != std::errc() || parsed.ptr != text.data() + text.size() || ms < -1 || ms > 86400000) return;
         clock_active_ = true;
+        clock_server_driven_ = true;
         clock_revision_ = snapshot.actions.revision;
         clock_base_ms_ = -1;
         if (const auto base = message.attributes.find("base_ms"); base != message.attributes.end()) {
@@ -377,17 +476,61 @@ namespace tenhou {
     OnlineSequencerEffects OnlineTableSequencer::ActionClockTick(const LobbySnapshot &live,
                                                                  const OnlineSequencerContext &ctx) {
         OnlineSequencerEffects fx;
-        if (!clock_active_ || !clock_deadline_) return fx;
-        if (live.actions.revision != clock_revision_ || !live.actions.pending.empty() || live.game.ended ||
-            live.recovering || live.actions.choices.empty()) {
+        if (!clock_active_) return fx;
+        if (live.phase != LobbyPhase::Game || live.actions.revision != clock_revision_ ||
+            !live.actions.pending.empty() || live.game.ended || live.recovering ||
+            live.table_paused || live.actions.choices.empty()) {
             ResetActionClock();
+            fx.dirty_board = true;
             return fx;
         }
+        if (!clock_server_driven_) {
+            if (!origin_clock_next_tick_ms_ || ctx.intro_active || opening_.Active()) return fx;
+            if (ctx.tick_ms < origin_clock_next_tick_ms_) return fx;
+            while (clock_active_ && !clock_server_driven_ && origin_clock_next_tick_ms_ &&
+                   ctx.tick_ms >= origin_clock_next_tick_ms_) {
+                origin_clock_next_tick_ms_ += 1000;
+                // tenhou.exe.c:114220-114236: decrement base_ms first, then reserve_ms.
+                if (origin_clock_base_ms_ != 0 || origin_clock_reserve_ms_ == 0) {
+                    origin_clock_base_ms_ -= 1000;
+                } else {
+                    origin_clock_reserve_ms_ -= 1000;
+                }
+                const int total_ms = origin_clock_base_ms_ + origin_clock_reserve_ms_;
+                if (total_ms >= 0) {
+                    if (total_ms <= 2000) {
+                        QueueOrEmitSound(108, fx, ctx.window_visible, ctx.audio_healthy);
+                    }
+                    const auto text = FormatCountdown(live, ctx.tick_ms);
+                    if (text != clock_last_text_) {
+                        clock_last_text_ = text;
+                        fx.dirty_board = true;
+                    }
+                } else {
+                    ResetActionClock();
+                    fx.dirty_board = true;
+                    if (const auto choice = SelectTimeoutAction(live)) {
+                        fx.logs.push_back("ONLINE CLOCK TIMEOUT action=" + std::to_string(*choice) +
+                                          " kind=" + live.actions.choices[*choice].kind +
+                                          " tick=" + std::to_string(ctx.tick_ms));
+                        fx.Merge(Submit(*choice, live, ctx, false));
+                    }
+                    break;
+                }
+            }
+            return fx;
+        }
+        if (!clock_deadline_) return fx;
         const auto remaining = ctx.tick_ms >= clock_deadline_ ? 0 : clock_deadline_ - ctx.tick_ms;
         const int second = static_cast<int>((remaining + 999) / 1000);
         if (second <= 2 && second != clock_warning_second_) {
             clock_warning_second_ = second;
             QueueOrEmitSound(108, fx, ctx.window_visible, ctx.audio_healthy);
+        }
+        const auto text = FormatCountdown(live, ctx.tick_ms);
+        if (text != clock_last_text_) {
+            clock_last_text_ = text;
+            fx.dirty_board = true;
         }
         if (!remaining) clock_deadline_ = 0;
         return fx;
@@ -440,6 +583,8 @@ namespace tenhou {
             AnnounceRiichi(live, ctx, fx);
             suppress_self_reach_ = true;
         }
+        CloseOriginActionClock(true);
+        fx.dirty_board = true;
         fx.submit_action = std::make_pair(action_revision_, index);
         return fx;
     }
@@ -567,7 +712,13 @@ namespace tenhou {
             }
             if (compact && (id == 5121 || id == 5122 || id == 5124)) {
                 fx.logs.push_back("ACTION SELECT group=" + wanted + " revision=" + std::to_string(action_revision_));
-                if (id == 5124) selection_.Open(s.actions, wanted);
+                if (id == 5124) {
+                    selection_.Open(s.actions, wanted);
+                    if (s.official && clock_active_ && !clock_server_driven_) {
+                        CloseOriginActionClock(true);
+                        StartOriginActionClock(s, ctx.tick_ms, false, true);
+                    }
+                }
                 fx.arrange = true;
                 fx.focus_window = true;
                 fx.dirty_all = true;
@@ -1146,6 +1297,9 @@ namespace tenhou {
             return fx;
         }
         if (message.tag == "EXITVOTE" || message.tag == "PAUSED") return fx;
+        if (message.tag == "GO" || message.tag == "INIT" || message.tag == "REINIT") {
+            ConfigureOriginClock(snapshot.game.type, true);
+        }
         if (message.tag == "INIT" || message.tag == "REINIT") {
             if (message.tag == "INIT" || !snapshot.silent_recovery) {
                 fx.reload_config_preferences = true;
@@ -1259,6 +1413,7 @@ namespace tenhou {
                     QueueOrEmitSound(107, fx, ctx.window_visible, ctx.audio_healthy);
                 if (!deferred_sounds_.empty()) fx.start_deferred_sound_timer = true;
                 fx.Merge(UpdateActions(live, Snapshot(live).game.initialized));
+                SyncOriginActionClock(Snapshot(live), live, ctx);
                 fx.arrange = true;
             }
             fx.dirty_all = true;
@@ -1362,6 +1517,7 @@ namespace tenhou {
                               live.actions.choices.empty())) {
             ResetActionClock();
         }
+        SyncOriginActionClock(snapshot, live, ctx);
         if (snapshot.phase == LobbyPhase::Disconnected || snapshot.phase == LobbyPhase::Error || snapshot.recovering) {
             fx.Merge(CancelResultTimer());
             suppress_self_reach_ = false;

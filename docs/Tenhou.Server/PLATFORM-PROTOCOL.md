@@ -37,4 +37,4 @@ JSON 信封含整数 `version: 2`、字符串 `type` 和对象 `data`。现阶�
 
 再开或窗口过期恢复时，服务端不再重放历史帧，而是直接下发按视角隐私投影的完整 `MatchSnapshot`（含当前阶段 `gok`/`intro`/`play`/`next`/`complete`、`event_seq`、`assigned`、`players`、当前局 `round`（含牌墙游标 `normal_draws`/`replacements`/`pending_replacement`、河牌标记、结构化副露、结算收据）、`paused`/`offline_seats`、当前 `action_window` 与 `clock`）。客户端直接对齐局面，不重播已完成演出。
 
-变体玩法（四川血战、国标）目前仍沿用 `VariantMatchAssigned` / `VariantMatchSnapshot` 适配器；旧版 v1 XML 与 `mjlog` 牌谱导出转换收敛在服务端 `Wire.ToLegacyRiichi` 旧协议出口。后续迁移计划见 [第三方大厅与自建协议改造方案](../Tenhou.Client/THIRD-PARTY-LOBBY-RESEARCH.md)。
+变体玩法（四川血战、国标）目前仍沿用 `VariantMatchAssigned` / `VariantMatchSnapshot` 适配器；旧版 v1 XML 与 `mjlog` 牌谱导出转换收敛在服务端 `Wire.ToLegacyRiichi` 旧协议出口。

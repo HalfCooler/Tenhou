@@ -1,12 +1,12 @@
 # 天凤 Windows 官方连接协议
 
-本文记录 `Tenhou.Client` 的官方连接分支，涵盖登录、资料、切厅、预约、在线三／四人立直、再开和终局。原版行为基准为仓库中的 Windows `130/0005`，`Tenhou.Client.Origin/tenhou/tenhou.exe` 的 SHA-256 为 `96164cdb63e043541c27572a22b895072a8f9a0a0ee97d877a3cb340e327ffe6`。重建端以 `bd71c76` 为核对基线。[原版采集方法](ORIGIN-SESSION-CAPTURE.md) · [已有样本](ORIGIN.md) · [自建服务协议](../Tenhou.Server/PROTOCOL.md)
+本文记录 `Tenhou.Client` 的官方连接分支，涵盖登录、资料、切厅、预约、在线三／四人立直、再开和终局。原版行为基准为仓库中的 Windows `130/0005`，`Tenhou.Client.Origin/tenhou/tenhou.exe` 的 SHA-256 为 `96164cdb63e043541c27572a22b895072a8f9a0a0ee97d877a3cb340e327ffe6`。重建端以 `bd71c76` 为核对基线。[原版采集与样本](ORIGIN.md) · [自建服务协议](../Tenhou.Server/PROTOCOL.md)
 
 下文用 `C → S` 表示客户端发送，`S → C` 表示服务端发送。标签示例省略末尾的 `00` 字节，`{…}` 表示字段占位。涉及原版与重建端差异的地方按各自行为注明。
 
 ## 传输与登录
 
-- 欢迎页的官方选项连接 `b.tenhou.net:10080`，使用明文 TCP。Windows 原版反汇编中可定位主机名 `b.tenhou.net` 和端口 `0x2760`。两端用单个 NUL 字节 `00` 分帧，TCP 可将一帧拆成多次到达，也可一次送达多帧。原版出站发送点会把 NUL 计入发送长度。[官方入口](../../Tenhou.Client/src/application.cpp#L594) · [原版主机](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L163637) · [原版端口](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L37048) · [分帧观察点](ORIGIN-SESSION-CAPTURE.md#观察点和证据范围)
+- 欢迎页的官方选项连接 `b.tenhou.net:10080`，使用明文 TCP。Windows 原版反汇编中可定位主机名 `b.tenhou.net` 和端口 `0x2760`。两端用单个 NUL 字节 `00` 分帧，TCP 可将一帧拆成多次到达，也可一次送达多帧。原版出站发送点会把 NUL 计入发送长度。[官方入口](../../Tenhou.Client/src/application.cpp#L594) · [原版主机](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L163637) · [原版端口](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L37048) · [分帧观察点](ORIGIN.md#观察点和证据范围)
 - 一帧为单个带属性的类 XML 标签，可用 `/>` 或 `>` 结束。重建端跳过空帧，单帧内容上限为 64 KiB，并校验 UTF-8、属性和标签边界。官方 `HELO` 的属性按引号内原值读取，包括裸 `&`，其他帧走实体解码。用户名、聊天和认证书等字段按各自调用点做 `%HH` 解码，`+` 保留原字符。[报文解析与分帧](../../Tenhou.Client/src/network_protocol_wire.cpp#L128)
 - TCP 连接成功后，`C → S` 先发 `<Z />`，再发 `<HELO name="{id}" sx="{M 或 F}" tid="w0" />`。官方欢迎页接受 `NoName` 或 `ID` + 8 位字母数字 + `-` + 8 位字母数字。再开时在 `name` 与 `sx` 之间插入 `gpid="{id}"`。原版成功连接后设有 15 秒定时器，重建端默认也以 15 秒发送 `<Z />`，在大厅或预约中再紧跟 `<PXR v="{类别}" />`。[登录输入](../../Tenhou.Client/src/welcome_view_model.cpp#L80) · [原版连接通知](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L62063) · [原版定时器](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L19938) · [重建端发送](../../Tenhou.Client/src/network_client.cpp#L751) · [重建端定时器](../../Tenhou.Client/src/network_client.cpp#L917)
 
@@ -107,6 +107,16 @@ S → C   INIT                       第一局快照
 | 拔北 | `128` | `<N type="10" />`，官方模式省略 `hai` |
 | 跳过 | 遭遇可响应事件 | `<N />` |
 
+### 打牌与操作限时（`WC_ITEM_COUNT` / `0xfb8`）
+
+官方协议不下发 `<CLOCK>`，打牌与鸣牌提示倒计时由客户端本地子窗口 `WC_ITEM_COUNT`（控件 ID `0xfb8`）驱动。基准仍为 Windows `130/0005`（`tenhou.exe` SHA-256 `96164cdb63e043541c27572a22b895072a8f9a0a0ee97d877a3cb340e327ffe6`）。
+
+- **时限常量与每局重置**：收到 `GO type` 时计算快慢场：`fast = ((type & 0x600) == 0) ? ((type & 0x40) != 0) : ((~type & 8) != 0)`。普通场为 `5000ms + 10000ms`（`5+10`），速桌（`0x40`）为 `3000ms + 5000ms`（`3+5`）；若带 `csrule` 则按自定义字段覆盖。每次 `INIT`／`REINIT` 将本局保留时间池重置为上限。[原版时限初始化](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L92022-L92047) · [原版每局重置](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L97457-L97473)
+- **触发时机与保留时间回复**：本家摸牌（`<T..>`）、本家吃碰后打牌（`<N who="0">`）、他家舍牌／加杠／拔北鸣牌提示（含取消按钮 `0xfb7`）及点击立直后均创建 `0xfb8`（1000ms 周期 `WM_TIMER`）。仅本家摸牌置位 `can_add_reserve=1`：若在首次 1000ms 滴答前（`base_ms > show_threshold_ms`）完成操作并关闭 `0xfb8`，保留时间池 `+1000ms`（不超过上限）。[原版摸牌创建](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L99464-L99544) · [原版副露创建](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L98288-L98316) · [原版立直重建](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L84100-L84180) · [原版 WM_CLOSE 回复](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L114197-L114203)
+- **显示位置与字体样式**：首秒隐藏（`base_ms <= base_limit - 1000` 后显示，立直重建为 `base_limit - 250`），格式为 `%d+%d`（无保留时间池的结算倒计时 `0xbc5` 为 `%-2d`）。使用 1px 黑色四邻域描边 + 白色正文（原版字号 `-12`、`MS UI Gothic` 回落 `DEFAULT_GUI_FONT`）。无取消按钮 `0xfb7` 时锚定在 `TEHAI0` 最右侧可见牌（摸牌即摸入牌，鸣牌后打牌即最右侧手牌）右上角外侧 `(tile.right + 2, tile.top)`；存在取消按钮 `0xfb7` 时锚定在 `(btn.right + 2, btn.bottom - 10)`。[原版绘制与计时](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L114062-L114282) · [原版格式参数汇编](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L276548-L276605)
+- **两秒告警音效与超时自动动作**：每次 1000ms 滴答先扣 `base_ms` 再扣保留池；总剩余时间 `0 <= total_ms <= 2000`（即 `0+2`／`0+1`／`0+0` 或 `2+0`／`1+0`／`0+0`）每秒播放资源 `0x6c`（`108`）一次；总时间跌破 `0` 时触发 `WM_COMMAND 0xfb8`：存在 `0xfb7`（跳过）时自动跳过，否则从右向左扫描 `TEHAI0` 自动打出最右侧合法手牌（摸牌优先，鸣牌或立直后跳过禁出牌）。[原版超时分发](../../Tenhou.Client.Origin/tenhou/tenhou.exe.c#L84264-L84290) · [原版超时传参汇编](../../Tenhou.Client.Origin/tenhou/tenhou.exe.txt#L205892-L205899) · [重建端计时器](../../Tenhou.Client/src/online_sequencer.cpp#L268-L455)
+- **待验证项**：`csrule` 自定义大会分阶段时限（东一／非终局／终局三档）尚未接入重建端官方分支，当前保留标准 `5+10`／`3+5` 路径；本批次未新启原版或重建端实窗对照超时流程。
+
 ## 结算、重开连接与退出
 
 `AGARI` 的主要字段有 `who`、`fromWho`、`machi`、`hai`、`m`、`ten`、`yaku`／`yakuman` 及 `doraHai`／`doraHaiUra`。此处 `ten` 为符、和牌分值、满贯档次，`yaku` 为役 ID／番数对，`yakuman` 为役满 ID 列表。复数和牌以多条 `AGARI` 送达。`RYUUKYOKU` 可用 `type` 标示流局原因，并以 `hai0..hai3` 披露对应手牌。[结算报文解析](../../Tenhou.Client/src/settlement.cpp#L128)
@@ -123,7 +133,7 @@ S → C   INIT                       第一局快照
 
 ## 断线再开与快照恢复
 
-- 原版在 `GO gpid` 有效时保存 `[STATUS] GPID`，下次启动读到后立即清除配置项并自动尝试再开。重建端在 `config.ini` 的 `[OfficialRecovery]` 按服务端和账号隔离恢复提示，键为 `official-session-<port>-<hash>.txt`，值为 `gpid`。重建端在发起登录时读取提示，可在进程内自动再连。收到普通 `HELO`、终局或主动离桌时会清除提示。[原版再开入口](ORIGIN-SESSION-CAPTURE.md) · [重建端恢复键](../../Tenhou.Client/src/application.cpp#L617) · [提示读写](../../Tenhou.Client/src/network_client.cpp#L632)
+- 原版在 `GO gpid` 有效时保存 `[STATUS] GPID`，下次启动读到后立即清除配置项并自动尝试再开。重建端在 `config.ini` 的 `[OfficialRecovery]` 按服务端和账号隔离恢复提示，键为 `official-session-<port>-<hash>.txt`，值为 `gpid`。重建端在发起登录时读取提示，可在进程内自动再连。收到普通 `HELO`、终局或主动离桌时会清除提示。[原版再开入口](ORIGIN.md#观察点和证据范围) · [重建端恢复键](../../Tenhou.Client/src/application.cpp#L617) · [提示读写](../../Tenhou.Client/src/network_client.cpp#L632)
 - **有效 `gpid`**。`C → S` 发 `Z` 和带 `gpid` 的 `HELO`。样本中服务端跳过普通 `HELO` 和 `LN`，直接发带房号和规则的 `GO`。客户端回 `GOK`，然后处理 `UN`、`SAIKAI`、`REINIT`。`SAIKAI` 可携带 `oya`、`ba`（本场与供托）、`sc`，进入／维持 `AwaitRecovery`。已验证路径等待服务端主动下发 `REINIT`，重建端收到 `SAIKAI` 时也不会发送 `NEXTREADY`。[恢复状态机](../../Tenhou.Client/src/network_protocol.cpp#L396) · [原版再开与恢复样本检查](../../Tenhou.Client.Tests/src/official_capture_check.cpp#L445)
 - **失效 `gpid`**。服务端改发普通 `HELO`，重建端立即放弃恢复、清除提示，走普通入厅流程。`REINIT` 也可在已有连接的牌局里到达，归档有三麻与四麻实例。恢复中的 `INIT` 则由重建端按新局快照接管。[HELO 回落](../../Tenhou.Client/src/network_protocol.cpp#L552) · [恢复阶段切换](../../Tenhou.Client/src/network_protocol.cpp#L505)
 
@@ -140,7 +150,7 @@ S → C   INIT                       第一局快照
 | `试打 雀庄战 三若东祝 5.jsonl` | `#3–#7` 试打 `1552` 开桌，`#818` 含 16 项 `sc`、16 项 `owari`、`chip` 和 `ratio`。 |
 | `试打 雀庄战 若东祝 0（没终局）.jsonl` | `#6–#10` 试打 `1024` 开桌，`#602–#606` 为中途 `BYE → HELO → PXR → LN`。 |
 
-上表的编号为仓库 [原版归档](../Tenhou.Client.Origin/origin-capture/) 的 JSONL `seq`，方向按原版进程观察点记录。归档保留 Windows 原版实窗会话的应用层消息。套接字何时关闭或重建，则由原版静态调用点及重建端回环检查确认。[采集观察点](ORIGIN-SESSION-CAPTURE.md#观察点和证据范围)
+上表的编号为仓库 [原版归档](../Tenhou.Client.Origin/origin-capture/) 的 JSONL `seq`，方向按原版进程观察点记录。归档保留 Windows 原版实窗会话的应用层消息。套接字何时关闭或重建，则由原版静态调用点及重建端回环检查确认。[采集观察点](ORIGIN.md#观察点和证据范围)
 
 | 验证层 | 本次覆盖 |
 | --- | --- |

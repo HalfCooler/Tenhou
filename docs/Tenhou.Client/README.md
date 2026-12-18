@@ -36,11 +36,9 @@ Windows C++17 客户端，以原版 `Tenhou.Client.Origin/tenhou/tenhou.exe`（W
 
 ## 相关文档
 
+- [架构基线、渲染取证与原版细节回归计划](ARCHITECTURE.md)
 - [天凤 Windows 官方连接协议](OFFICIAL-PROTOCOL.md)
-- [现代化路线与架构备忘](MODERNIZATION-PLAN.md)
-- [渲染取证与性能基准](RENDERING-MIGRATION.md)
-- [原版对局采集清单](ORIGIN.md)
-- [原版会话采集工具](ORIGIN-SESSION-CAPTURE.md)
+- [原版对局样本库与会话采集](ORIGIN.md)
 - [TrueType 文字目录](../../Tenhou.Client/assets/text/README.md)
 - [客户端专项检查](../Tenhou.Client.Tests/README.md)
 - [第三方许可](THIRD-PARTY-NOTICES.md)

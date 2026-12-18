@@ -71,6 +71,23 @@ namespace tenhou {
                     options.legacy_service = true;
                     continue;
                 }
+                if (name == L"--official-auto-login") {
+                    options.official_auto_login = true;
+                    continue;
+                }
+                if (name == L"--official-endpoint") {
+                    if (++i >= count) throw std::runtime_error("启动参数缺少地址");
+                    const std::string endpoint = WideToUtf8(arguments.get()[i]);
+                    const auto colon = endpoint.rfind(':');
+                    if (colon == std::string::npos || colon == 0 || colon + 1 >= endpoint.size()) {
+                        throw std::runtime_error("官方测试地址格式应为 host:port");
+                    }
+                    const int port = std::stoi(endpoint.substr(colon + 1));
+                    if (port < 1 || port > 65535) throw std::runtime_error("官方测试端口超出范围");
+                    options.official_host = endpoint.substr(0, colon);
+                    options.official_port = static_cast<std::uint16_t>(port);
+                    continue;
+                }
                 if (name == L"--width" || name == L"--height") {
                     if (++i >= count) throw std::runtime_error("启动参数缺少数值");
                     const int v = std::stoi(arguments.get()[i]);
@@ -355,7 +372,9 @@ namespace tenhou {
         ShowWindow(window_, effective_show);
         if (start_fullscreen_) SetFullscreen(true);
         UpdateWindow(window_);
-        if (view_ == "welcome" && !options_.legacy_service) {
+        if (view_ == "welcome" && options_.official_auto_login) {
+            Login(false);
+        } else if (view_ == "welcome" && !options_.legacy_service) {
             if (const auto saved = SavedPlatformConnection(config_path_)) {
                 welcome_->SetLoginState(true, L"正在恢复上一次第三方会话...");
                 lobby_->Login(*saved);
@@ -609,8 +628,12 @@ namespace tenhou {
             welcome_->SetLoginState(false, L"请输入 19 位天凤官方 ID 或 NoName");
             return;
         }
-        connection.host = connection.official ? "b.tenhou.net" : WideToUtf8(welcome_->Host());
-        connection.port = connection.official ? 10080 : welcome_->Port();
+        connection.host = connection.official
+                              ? (options_.official_host.empty() ? "b.tenhou.net" : options_.official_host)
+                              : WideToUtf8(welcome_->Host());
+        connection.port = connection.official
+                              ? (options_.official_port != 0 ? options_.official_port : static_cast<std::uint16_t>(10080))
+                              : welcome_->Port();
         if (connection.host.empty() || !connection.port) {
             welcome_->SetLoginState(false, L"请输入服务器主机和 1～65535 之间的端口");
             return;

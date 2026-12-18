@@ -410,6 +410,204 @@ namespace {
             (void) draw_end_slots;
         }
     }
+
+    void CheckOriginDiscardClock() {
+        using namespace tenhou;
+        // 4. Origin client-side WC_ITEM_COUNT (0xfb8) timer:
+        //    - Normal (5+10) draw: hidden for first 1s, shows 4+10..0+0, plays 108 at <=2s, auto-discards drawn tile.
+        //    - Self meld (Pon/Chi, drawn_tile == -1): auto-discards rightmost legal hand tile on timeout.
+        //    - Opponent discard call prompt ("skip" present): auto-passes on timeout.
+        //    - Soku/fast (3+5) mode & +1s reserve bank replenishment on fast self-draw discard.
+        OnlineMotionCallbacks motion;
+        motion.animating = [] { return false; };
+
+        auto make_session = [&](const int game_type, OnlineTableSequencer &seq, LobbySession &session,
+                                OnlineSequencerContext &ctx) {
+            seq.set_sound_enabled(true);
+            seq.set_animation_enabled(false);
+            session.official = session.interactive_games = true;
+            session.Connected("ID00000000-00000000", 'M');
+            ctx.tick_ms = 1000;
+            ctx.anim_ms = 1000.0;
+            ctx.window_visible = true;
+            auto feed = [&](const std::string &wire) {
+                const auto msg = ParseNetworkMessage(wire, true);
+                (void) session.Receive(msg);
+                auto fx = seq.OnGameEvent(msg, session.snapshot, session.snapshot, ctx, motion);
+                if (fx.intro.kind != OnlineIntroRequest::Kind::None) ctx.intro_active = true;
+                fx.Merge(seq.SyncSnapshot(session.snapshot, session.snapshot, ctx, motion));
+                return fx;
+            };
+            feed("<HELO uname=\"Player\" PF4=\"9,0,1500,0,0,0,0,0,0,0,0,0,0,0\" />");
+            feed("<LN n=\"A1A1A1A\" j=\"112A\" g=\"112A\" />");
+            feed("<GO type=\"" + std::to_string(game_type) + "\" lobby=\"0\" />");
+            feed("<UN n0=\"A\" n1=\"B\" n2=\"C\" n3=\"D\" />");
+            feed("<TAIKYOKU oya=\"0\" />");
+            seq.OnMatchIntroFinished(session.snapshot, ctx, motion);
+            ctx.intro_active = false;
+            feed("<INIT seed=\"0,0,0,1,1,52\" ten=\"250,250,250,250\" oya=\"0\" "
+                 "hai=\"0,4,8,12,16,20,24,28,32,36,40,44,48\" />");
+            seq.opening().Cancel();
+            return feed;
+        };
+
+        // 4a. Normal 5+10 self draw -> hidden <1s, 4+10..0+0, sound 108 at 0+2/0+1/0+0, timeout auto-discards drawn tile.
+        {
+            OnlineTableSequencer seq;
+            LobbySession session;
+            OnlineSequencerContext ctx;
+            auto feed = make_session(9, seq, session, ctx);
+
+            ctx.tick_ms = 2000;
+            feed("<T72 />");
+            while (seq.QueueTimerNeeded()) seq.PresentationTick(session.snapshot, ctx, motion);
+            Check(seq.ClockTimerNeeded(), "Origin draw timer did not arm");
+            Check(seq.FormatCountdown(session.snapshot, ctx.tick_ms).empty(),
+                  "Origin draw timer should remain hidden before first 1000ms tick");
+
+            // Tick 1..12 (4+10 .. 0+3): visible, dirty_board set, no warning sound yet.
+            const char *expected_early[]{
+                "4+10", "3+10", "2+10", "1+10", "0+10",
+                "0+9", "0+8", "0+7", "0+6", "0+5", "0+4", "0+3"
+            };
+            for (const char *exp: expected_early) {
+                ctx.tick_ms += 1000;
+                const auto fx = seq.ActionClockTick(session.snapshot, ctx);
+                Check(seq.FormatCountdown(session.snapshot, ctx.tick_ms) == exp,
+                      (std::string("Unexpected Origin countdown text, expected ") + exp).c_str());
+                Check(fx.dirty_board, "Origin countdown tick did not request board repaint");
+                Check(fx.play_sounds.empty(), "Origin countdown played warning sound before 2s remaining");
+                Check(!fx.submit_action.has_value(), "Origin countdown timed out prematurely");
+            }
+
+            // Tick 13..15 (0+2, 0+1, 0+0): plays sound 108 once per second.
+            for (const char *exp: {"0+2", "0+1", "0+0"}) {
+                ctx.tick_ms += 1000;
+                const auto fx = seq.ActionClockTick(session.snapshot, ctx);
+                Check(seq.FormatCountdown(session.snapshot, ctx.tick_ms) == exp,
+                      (std::string("Unexpected warning countdown text, expected ") + exp).c_str());
+                Check(fx.play_sounds == std::vector<unsigned>{108},
+                      (std::string("Origin countdown did not play sound 108 at ") + exp).c_str());
+                Check(!fx.submit_action.has_value(), "Origin countdown timed out before 0+0 elapsed");
+            }
+
+            // Tick 16 (total = -1000ms): timeout auto-discards drawn tile 72!
+            ctx.tick_ms += 1000;
+            const auto timeout_fx = seq.ActionClockTick(session.snapshot, ctx);
+            Check(timeout_fx.submit_action.has_value(), "Origin draw timer did not auto-discard on timeout");
+            const auto &choice = session.snapshot.actions.choices.at(timeout_fx.submit_action->second);
+            Check(choice.kind == "discard" && choice.tiles == std::vector{72},
+                  "Origin draw timer timeout did not discard the drawn tile (72)");
+            Check(!seq.ClockTimerNeeded(), "Origin timer remained active after timeout");
+        }
+
+        // 4b. Soku/fast (3+5, type 0x40=64+1=65): reserve consumption, +1s replenishment on fast draw discard,
+        //     and post-meld timeout auto-discarding rightmost hand tile (drawn_tile == -1).
+        {
+            OnlineTableSequencer seq;
+            LobbySession session;
+            OnlineSequencerContext ctx;
+            auto feed = make_session(65, seq, session, ctx); // 0x40 Soku -> 3+5
+
+            ctx.tick_ms = 2000;
+            feed("<T72 />");
+            while (seq.QueueTimerNeeded()) seq.PresentationTick(session.snapshot, ctx, motion);
+            ctx.tick_ms = 3000;
+            seq.ActionClockTick(session.snapshot, ctx);
+            Check(seq.FormatCountdown(session.snapshot, ctx.tick_ms) == "2+5",
+                  "Soku (type=65) timer did not start at 2+5 after 1s");
+
+            // Burn 4 more seconds: 1+5, 0+5, 0+4, 0+3 -> reserve bank is now 3000ms.
+            for (int i = 0; i < 4; ++i) {
+                ctx.tick_ms += 1000;
+                seq.ActionClockTick(session.snapshot, ctx);
+            }
+            Check(seq.origin_clock_reserve_ms() == 3000, "Soku reserve bank did not decrement to 3000ms");
+
+            // Player manually discards 72 -> closes timer (acted after 1s, so no +1s replenishment).
+            std::size_t discard72 = 0;
+            for (std::size_t i = 0; i < session.snapshot.actions.choices.size(); ++i)
+                if (session.snapshot.actions.choices[i].kind == "discard" &&
+                    session.snapshot.actions.choices[i].tiles == std::vector{72})
+                    discard72 = i;
+            seq.Submit(discard72, session.snapshot, ctx, false);
+            session.SubmitAction(session.snapshot.actions.revision, discard72);
+            Check(seq.origin_clock_reserve_ms() == 3000, "Late discard should not replenish reserve bank");
+
+            // Next turn: quick draw & discard within 500ms -> replenishes +1000ms (3000 -> 4000)!
+            feed("<D72 />");
+            for (const char *step: {"<U />", "<e60 />", "<V />", "<f64 />", "<W />", "<g68 />"}) {
+                feed(step);
+                while (seq.QueueTimerNeeded()) seq.PresentationTick(session.snapshot, ctx, motion);
+            }
+            ctx.tick_ms = 10000;
+            feed("<T76 />");
+            while (seq.QueueTimerNeeded()) seq.PresentationTick(session.snapshot, ctx, motion);
+            ctx.tick_ms = 10500;
+            std::size_t discard76 = 0;
+            for (std::size_t i = 0; i < session.snapshot.actions.choices.size(); ++i)
+                if (session.snapshot.actions.choices[i].kind == "discard" &&
+                    session.snapshot.actions.choices[i].tiles == std::vector{76})
+                    discard76 = i;
+            seq.Submit(discard76, session.snapshot, ctx, false);
+            session.SubmitAction(session.snapshot.actions.revision, discard76);
+            Check(seq.origin_clock_reserve_ms() == 4000,
+                  "Fast self-draw discard (<1s) did not replenish +1000ms reserve bank");
+
+            // Simulate post-meld discard turn (drawn_tile == -1, hand 0..48, rightmost tile is 48) -> timeout discards 48!
+            auto meld_snap = session.snapshot;
+            meld_snap.game.players[0].drawn_tile = -1;
+            meld_snap.game.players[0].known_hand = {0, 4, 8, 12, 16, 20, 24, 28, 32, 48};
+            meld_snap.actions.revision += 10;
+            meld_snap.actions.enabled = true;
+            meld_snap.actions.pending.clear();
+            meld_snap.actions.choices.clear();
+            for (const int t: meld_snap.game.players[0].known_hand) {
+                OnlineAction action;
+                action.kind = "discard";
+                action.tiles = {t};
+                meld_snap.actions.choices.push_back(std::move(action));
+            }
+            ctx.tick_ms = 20000;
+            seq.SyncSnapshot(meld_snap, meld_snap, ctx, motion);
+            Check(seq.ClockTimerNeeded(), "Post-meld discard turn did not arm Origin timer");
+            // 3s base + 4s reserve = 7s; ticks 1..7 show 2+4..0+0, tick 8 times out!
+            OnlineSequencerEffects meld_timeout;
+            for (int i = 0; i < 8; ++i) {
+                ctx.tick_ms += 1000;
+                meld_timeout = seq.ActionClockTick(meld_snap, ctx);
+            }
+            Check(meld_timeout.submit_action.has_value(), "Post-meld timer did not auto-discard on timeout");
+            const auto &meld_choice = meld_snap.actions.choices.at(meld_timeout.submit_action->second);
+            Check(meld_choice.kind == "discard" && meld_choice.tiles == std::vector{48},
+                  "Post-meld timeout did not discard the rightmost hand tile (48)");
+
+            // Call prompt with "skip" -> timeout auto-submits "skip"!
+            auto call_snap = meld_snap;
+            call_snap.actions.revision += 1;
+            call_snap.actions.choices.clear();
+            {
+                OnlineAction pon;
+                pon.kind = "pon";
+                pon.tiles = {4, 5};
+                call_snap.actions.choices.push_back(std::move(pon));
+                OnlineAction skip;
+                skip.kind = "skip";
+                call_snap.actions.choices.push_back(std::move(skip));
+            }
+            ctx.tick_ms = 40000;
+            seq.SyncSnapshot(call_snap, call_snap, ctx, motion);
+            OnlineSequencerEffects call_timeout;
+            // Reserve bank is now 0ms, base is 3000ms -> ticks 1..3 show 2+0..0+0, tick 4 times out!
+            for (int i = 0; i < 4; ++i) {
+                ctx.tick_ms += 1000;
+                call_timeout = seq.ActionClockTick(call_snap, ctx);
+            }
+            Check(call_timeout.submit_action.has_value(), "Call prompt timer did not auto-pass on timeout");
+            Check(call_snap.actions.choices.at(call_timeout.submit_action->second).kind == "skip",
+                  "Call prompt timeout did not submit skip");
+        }
+    }
 } // namespace
 
 int main(const int argc, char **argv) {
@@ -418,7 +616,8 @@ int main(const int argc, char **argv) {
         CheckTileGeometryAndHandProjection(argv[1]);
         CheckSettlementSequencer();
         CheckReplayAndOnlineSequencers(argv[1]);
-        std::cout << "PASS headless presenter: TileGeometryCatalog, HandProjection, SettlementSequencer, ReplayTableSequencer, OnlineTableSequencer\n";
+        CheckOriginDiscardClock();
+        std::cout << "PASS headless presenter: TileGeometryCatalog, HandProjection, SettlementSequencer, ReplayTableSequencer, OnlineTableSequencer, OriginDiscardClock\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

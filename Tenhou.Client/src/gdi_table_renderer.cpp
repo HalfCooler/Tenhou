@@ -100,35 +100,52 @@ namespace tenhou {
         }
         if (!interaction->countdown.empty()) {
             int right = 0, top = 0;
-            for (const auto &tile: tiles)
-                if (tile.tile.direction == 0 && std::string(tile.tile.role) == "hand") {
-                    const auto &image = artwork.Get(tile.tile, red).image;
-                    if (tile.x + image.width > right) {
-                        right = tile.x + image.width;
-                        top = tile.y;
+            const int tw = frame.destination.right - frame.destination.left;
+            const int th = frame.destination.bottom - frame.destination.top;
+            if (tw > 0 && th > 0) {
+                for (const auto &button: frame.buttons) {
+                    if (button.id == 5128) {
+                        right = (button.viewport_rect.right - frame.destination.left) * w / tw;
+                        top = (button.viewport_rect.bottom - frame.destination.top) * h / th -
+                              std::max(10, static_cast<int>(10 * unit));
+                        break;
                     }
                 }
-            const auto clock_font = CreateFontW(
-                -std::max(8, static_cast<int>(9 * unit)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
-                DEFAULT_PITCH, L"Arial");
-            const auto old = SelectObject(dc_memory, clock_font ? clock_font : GetStockObject(DEFAULT_GUI_FONT));
-            SIZE size{};
-            const auto text = Utf8ToWide(interaction->countdown);
-            const int length = static_cast<int>(text.size());
-            GetTextExtentPoint32W(dc_memory, text.c_str(), length, &size);
-            const int x = std::min(right + std::max(2, static_cast<int>(2 * unit)),
-                                   w - static_cast<int>(size.cx) - 3);
-            SetBkMode(dc_memory, TRANSPARENT);
-            SetTextColor(dc_memory, RGB(0, 0, 0));
-            TextOutW(dc_memory, x - 1, top, text.c_str(), length);
-            TextOutW(dc_memory, x + 1, top, text.c_str(), length);
-            TextOutW(dc_memory, x, top - 1, text.c_str(), length);
-            TextOutW(dc_memory, x, top + 1, text.c_str(), length);
-            SetTextColor(dc_memory, RGB(255, 255, 255));
-            TextOutW(dc_memory, x, top, text.c_str(), length);
-            SelectObject(dc_memory, old);
-            if (clock_font) DeleteObject(clock_font);
+            }
+            if (right <= 0) {
+                for (const auto &tile: tiles)
+                    if (tile.tile.direction == 0 && std::string(tile.tile.role) == "hand") {
+                        const auto &image = artwork.Get(tile.tile, red).image;
+                        if (tile.x + image.width > right) {
+                            right = tile.x + image.width;
+                            top = tile.y;
+                        }
+                    }
+            }
+            if (right > 0) {
+                const auto clock_font = CreateFontW(
+                    -std::max(8, static_cast<int>(9 * unit)), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
+                    DEFAULT_PITCH, L"Arial");
+                const auto old = SelectObject(dc_memory, clock_font ? clock_font : GetStockObject(DEFAULT_GUI_FONT));
+                SIZE size{};
+                const auto text = Utf8ToWide(interaction->countdown);
+                const int length = static_cast<int>(text.size());
+                GetTextExtentPoint32W(dc_memory, text.c_str(), length, &size);
+                const int x = std::min(right + std::max(2, static_cast<int>(2 * unit)),
+                                       w - static_cast<int>(size.cx) - 3);
+                const int y = std::clamp(top, 1, std::max(1, h - static_cast<int>(size.cy) - 2));
+                SetBkMode(dc_memory, TRANSPARENT);
+                SetTextColor(dc_memory, RGB(0, 0, 0));
+                TextOutW(dc_memory, x - 1, y, text.c_str(), length);
+                TextOutW(dc_memory, x + 1, y, text.c_str(), length);
+                TextOutW(dc_memory, x, y - 1, text.c_str(), length);
+                TextOutW(dc_memory, x, y + 1, text.c_str(), length);
+                SetTextColor(dc_memory, RGB(255, 255, 255));
+                TextOutW(dc_memory, x, y, text.c_str(), length);
+                SelectObject(dc_memory, old);
+                if (clock_font) DeleteObject(clock_font);
+            }
         }
     }
 
@@ -201,16 +218,30 @@ namespace tenhou {
 
         RECT clock_overlay{};
         if (interaction && !interaction->countdown.empty()) {
-            for (const auto &t: tiles)
-                if (t.tile.direction == 0 && std::string(t.tile.role) == "hand") {
-                    RECT r{0, t.y - 3, w, t.y + static_cast<LONG>(64 * unit)};
-                    if (IsRectEmpty(&clock_overlay)) clock_overlay = r;
-                    else {
-                        RECT united{};
-                        UnionRect(&united, &clock_overlay, &r);
-                        clock_overlay = united;
+            const int tw = frame.destination.right - frame.destination.left;
+            const int th = frame.destination.bottom - frame.destination.top;
+            if (tw > 0 && th > 0) {
+                for (const auto &button: frame.buttons) {
+                    if (button.id == 5128) {
+                        const LONG y = (button.viewport_rect.bottom - frame.destination.top) * h / th -
+                                       std::max(10, static_cast<int>(10 * unit));
+                        clock_overlay = {0, std::max<LONG>(0, y - 3), w, y + static_cast<LONG>(32 * unit)};
+                        break;
                     }
                 }
+            }
+            if (IsRectEmpty(&clock_overlay)) {
+                for (const auto &t: tiles)
+                    if (t.tile.direction == 0 && std::string(t.tile.role) == "hand") {
+                        RECT r{0, t.y - 3, w, t.y + static_cast<LONG>(64 * unit)};
+                        if (IsRectEmpty(&clock_overlay)) clock_overlay = r;
+                        else {
+                            RECT united{};
+                            UnionRect(&united, &clock_overlay, &r);
+                            clock_overlay = united;
+                        }
+                    }
+            }
         }
 
         std::optional<FinalScene> final;
