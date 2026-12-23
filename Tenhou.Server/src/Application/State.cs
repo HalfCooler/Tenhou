@@ -67,6 +67,7 @@ public sealed class Rank
 public sealed class Session
 {
     public string Token { get; set; } = "";
+    public string GuestName { get; set; } = "NoName";
     public string ResumeTokenHash { get; set; } = "";
     public bool PracticePanel { get; set; }
     public string Account { get; set; } = "";
@@ -81,6 +82,7 @@ public sealed class Session
 }
 public sealed class Room
 {
+    public bool FullTable { get; set; }
     public int Number { get; set; }
     public string Owner { get; set; } = "";
     public string Rule { get; set; } = "riichi";

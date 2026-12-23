@@ -28,7 +28,8 @@ public sealed partial class Platform
             {
                 Table table = CreateTable(new TableRecord { Id = Guid.NewGuid().ToString("N"), Rule = rule, RuleVersion = rules.Get(rule).Descriptor.Version, Options = options });
                 int players = table.Match.PlayerCount;
-                if (group.Key.Room != 0 && waiting.Count < players && Now - presence[waiting[0].Token].QueuedAt < settings.MatchWaitMs) break;
+                if (group.Key.Room != 0 && waiting.Count < players &&
+                    (rooms[group.Key.Room].FullTable || Now - presence[waiting[0].Token].QueuedAt < settings.MatchWaitMs)) break;
                 int humans = group.Key.Room == 0 ? 1 : Math.Min(players, waiting.Count);
                 table.Record.Humans = waiting.Take(humans).Select(s => s.Token).ToList();
                 table.Record.Ranked = group.Key.Room != 0 && humans == players && table.Presentation.RankCategory.StartsWith("riichi/", StringComparison.Ordinal)
@@ -207,6 +208,7 @@ public sealed partial class Platform
     }
     private void Flush(Table table, bool opening = false)
     {
+        int before = table.Cursor;
         RefreshWindows(table);
         if (table.Match.IsComplete && !table.Record.Settled) Settle(table);
         bool paced = table.Presentation.SupportsAnimation && table.Record.Humans.Any(t => presence[t].Presentation);
@@ -221,7 +223,10 @@ public sealed partial class Platform
             {
                 string token = table.Record.Humans[s];
                 if (table.Match is RiichiMatch riichi && presence[token].Peer is { Modern: true } modernPeer)
-                    modernPeer.SendJson(PlatformRiichiWire.ProjectEvent(table.Record.Id, table.Cursor, e, s, riichi.Options.OpenHands));
+                {
+                    if (!modernPeer.Browser)
+                        modernPeer.SendJson(PlatformRiichiWire.ProjectEvent(table.Record.Id, table.Cursor, e, s, riichi.Options.OpenHands));
+                }
                 else
                     Send(token, table.Presentation.Project(e, s, table.Presentation.GameTag == "VGO" ? table.Windows[s] : table.Match.Events.Count));
             }
@@ -253,10 +258,15 @@ public sealed partial class Platform
                 if (changed && table.Match is RiichiMatch && presence[table.Record.Humans[s]].Peer is { Modern: true } modernPeer)
                 {
                     ActionWindowOpenedDto? window = BuildActionWindow(table, s);
-                    if (window is not null) modernPeer.SendJson(PlatformRiichiWire.EncodeActionWindow(window));
+                    if (!modernPeer.Browser && window is not null) modernPeer.SendJson(PlatformRiichiWire.EncodeActionWindow(window));
                 }
             }
         }
+        // One private view per batch, including legal actions.
+        if (table.Cursor != before && table.Match is RiichiMatch)
+            for (int seat = 0; seat < table.Record.Humans.Count; seat++)
+                if (presence[table.Record.Humans[seat]].Peer is { Browser: true } browser)
+                    browser.SendJson(PlatformRiichiWire.EncodeSnapshot(BuildMatchSnapshot(table, seat)));
     }
     private static void RefreshWindows(Table table)
     {

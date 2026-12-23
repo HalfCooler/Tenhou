@@ -205,6 +205,21 @@ public sealed partial class Platform
                     Authenticate(peer, new WireMessage("CAPS", fields));
                     return;
                 }
+                if (frame.Type == "SetGuestName" && peer.Token.Length > 0)
+                {
+                    Session guest = sessions[peer.Token];
+                    string name = PlatformWire.ReadStringMap(frame.Data).GetValueOrDefault("name", "").Trim();
+                    if (guest.Account.Length == 0 && guest.Table.Length == 0 && guest.Room == 0 &&
+                        name.Length is > 0 and <= 10 && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '-'))
+                        guest.GuestName = name;
+                    return;
+                }
+                if (frame.Type == "ReadRoom" && peer.Token.Length > 0)
+                {
+                    var member = sessions[peer.Token];
+                    if (member.Room != 0) RoomSnapshot(member);
+                    return;
+                }
                 if (peer.Token.Length > 0 && PlatformRiichiWire.IsStructuredAction(frame.Type))
                 {
                     StructuredRiichiAction(sessions[peer.Token], frame.Type, frame.Data);
@@ -395,7 +410,7 @@ public sealed partial class Platform
         }
         Send(session.Token, Wire.Encode("PROFILE", attrs));
     }
-    private string Name(string token) => sessions[token].Account.Length == 0 ? "NoName" : accounts[sessions[token].Account].Nickname;
+    private string Name(string token) => sessions[token].Account.Length == 0 ? sessions[token].GuestName : accounts[sessions[token].Account].Nickname;
     private void Lobby(Session session, string rid = "")
     {
         if (presence[session.Token].Origin) { OriginSnapshot(session, rid); return; }
@@ -410,6 +425,14 @@ public sealed partial class Platform
             ["owner"] = room.Owner == session.Token ? "1" : "0", ["rid"] = rid,
             ["type"] = presentations.Create(rules.Get(room.Rule).Descriptor, room.Options).DisplayFlags.ToString(CultureInfo.InvariantCulture)
         };
+        if (presence[session.Token].Peer is { Modern: true })
+        {
+            var members = sessions.Values.Where(s => s.Room == room.Number).ToArray();
+            attrs["members"] = members.Length.ToString(CultureInfo.InvariantCulture);
+            attrs["ready"] = members.Count(s => presence[s.Token].Queued).ToString(CultureInfo.InvariantCulture);
+            attrs["queued"] = presence[session.Token].Queued ? "1" : "0";
+            attrs["full_table"] = room.FullTable ? "1" : "0";
+        }
         Send(session.Token, Wire.Encode("ROOM", attrs));
     }
 }

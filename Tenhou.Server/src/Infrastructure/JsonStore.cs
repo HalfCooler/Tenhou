@@ -35,12 +35,25 @@ public sealed class JsonStore : IDisposable
             if (file.Length > 64 * 1024 * 1024) throw new IOException("State exceeds capacity");
             file.Flush(true);
         }
-        File.Move(temporary, path, true);
+        ReplaceSnapshot(temporary, path);
+    }
+    // Windows scanners can briefly hold the destination without delete sharing.
+    private static void ReplaceSnapshot(string temporary, string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { File.Move(temporary, path, true); return; }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && attempt < 6 &&
+                (ex is UnauthorizedAccessException || ex is IOException && (ex.HResult & 0xffff) is 32 or 33))
+            {
+                System.Threading.Thread.Sleep(5 << attempt);
+            }
+        }
     }
     public void SaveText(string name, string value)
     {
         string path = Path.Combine(directory, name); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temporary = path + ".tmp"; File.WriteAllText(temporary, value); File.Move(temporary, path, true);
+        string temporary = path + ".tmp"; File.WriteAllText(temporary, value); ReplaceSnapshot(temporary, path);
     }
     public void Log(string category, int count = 0) => events.WriteLine(JsonSerializer.Serialize(new
         { time = DateTimeOffset.UtcNow, category, count }));

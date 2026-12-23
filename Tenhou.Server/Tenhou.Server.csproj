@@ -26,6 +26,7 @@
     <None Update="tests/McrFixtures.json" TargetPath="McrFixtures.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(BuildTests)' != 'true'">
+    <None Update="wwwroot/play/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../Facts/Desktop4K/Origin/index.html;../Facts/Desktop4K/Origin/1141.js;../Facts/Desktop4K/Origin/inflate_min.js;../Facts/Desktop4K/Origin/*.png;../Facts/Desktop4K/Origin/*.jpg;../Facts/Desktop4K/Origin/*.ttf;../Facts/Desktop4K/Origin/string20220614_*.json"
              Link="wwwroot/snapshot/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../Tenhou.Client.Windows/assets/packs/_obj?_*x*.dat;../Tenhou.Client.Windows/assets/packs/_res2.dat"
@@ -36,7 +37,7 @@
   <ItemGroup>
     <Compile Include="src/**/*.cs" />
     <None Update="server.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <None Update="manage-server.ps1;start-server.cmd;stop-server.cmd"
+    <None Update="manage-server.ps1;start-server.cmd;stop-server.cmd;start-lan.cmd;start-lan.ps1"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../docs/Tenhou.Server/*.md" Link="docs/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

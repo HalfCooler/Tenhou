@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Channels;
@@ -24,7 +25,9 @@ public union HostEvent(ClientJoined, FrameReceived, ClientLeft, ClockTick);
 public sealed class Peer
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private readonly TcpClient client;
+    private readonly TcpClient? client;
+    private readonly WebSocket? socket;
+    public Peer(long id, WebSocket socket) { Id = id; this.socket = socket; Modern = true; }
     private readonly Channel<byte[]> output = Channel.CreateBounded<byte[]>(512);
     private int queuedBytes;
     public long Id { get; }
@@ -32,6 +35,7 @@ public sealed class Peer
     public string Login { get; set; } = "";
     public bool Hello { get; set; }
     public bool Presentation { get; set; }
+    public bool Browser => socket is not null;
     public bool Modern { get; private set; }
     public Peer(long id, TcpClient client) { Id = id; this.client = client; client.NoDelay = true; }
     public void Send(string text)
@@ -53,7 +57,7 @@ public sealed class Peer
         if (Interlocked.Add(ref queuedBytes, bytes.Length) > 512 * 1024 || !output.Writer.TryWrite(bytes))
         { Interlocked.Add(ref queuedBytes, -bytes.Length); Abort(); }
     }
-    public void Abort() { output.Writer.TryComplete(); client.Dispose(); }
+    public void Abort() { output.Writer.TryComplete(); client?.Dispose(); socket?.Abort(); }
     public void Complete() => output.Writer.TryComplete();
     public async Task RunAsync(ChannelWriter<HostEvent> input, CancellationToken cancellation)
     {
@@ -62,6 +66,7 @@ public sealed class Peer
         try
         {
             await input.WriteAsync(new ClientJoined(this), lifetime.Token);
+            if (socket is not null) { await ReadSocketAsync(socket, input, lifetime.Token); return; }
             using MemoryStream frame = new(); byte[] buffer = new byte[8192];
             byte[] lengthBytes = new byte[sizeof(int)];
             int lengthRead = 0, remaining = 0;
@@ -71,7 +76,7 @@ public sealed class Peer
             {
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(Hello ? 45 : 10));
-                int received = await client.GetStream().ReadAsync(buffer, timeout.Token);
+                int received = await client!.GetStream().ReadAsync(buffer, timeout.Token);
                 if (received == 0) break;
                 for (int i = 0; i < received; ++i)
                 {
@@ -112,14 +117,38 @@ public sealed class Peer
                 }
             }
         }
-        catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException or DecoderFallbackException) { }
+        catch (Exception e) when (e is IOException or WebSocketException or InvalidDataException or SocketException or OperationCanceledException or ObjectDisposedException or DecoderFallbackException) { }
         finally
         {
             await lifetime.CancelAsync(); Abort();
-            try { await writer; } catch (Exception e) when (e is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
+            try { await writer; } catch (Exception e) when (e is IOException or WebSocketException or InvalidDataException or SocketException or OperationCanceledException or ObjectDisposedException) { }
             if (!cancellation.IsCancellationRequested) await input.WriteAsync(new ClientLeft(this), cancellation);
         }
     }
+    private async Task ReadSocketAsync(WebSocket ws, ChannelWriter<HostEvent> input, CancellationToken token)
+    {
+        byte[] buffer = new byte[Wire.MaximumFrameBytes];
+        long window = Environment.TickCount64;
+        int count = 0;
+        while (!token.IsCancellationRequested)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(Hello ? 45 : 10));
+            int size = 0;
+            ValueWebSocketReceiveResult frame;
+            do
+            {
+                if (size == buffer.Length) return;
+                frame = await ws.ReceiveAsync(buffer.AsMemory(size), timeout.Token);
+                if (frame.MessageType != WebSocketMessageType.Text) return;
+                size += frame.Count;
+            } while (!frame.EndOfMessage);
+            if (Environment.TickCount64 - window >= 1000) { window = Environment.TickCount64; count = 0; }
+            if (++count > 120 || size == 0) return;
+            await input.WriteAsync(new FrameReceived(this, Utf8.GetString(buffer, 0, size)), token);
+        }
+    }
+
     private async Task WriteAsync(CancellationToken cancellation)
     {
         try
@@ -128,10 +157,12 @@ public sealed class Peer
             {
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                await client.GetStream().WriteAsync(bytes, timeout.Token); Interlocked.Add(ref queuedBytes, -bytes.Length);
+                if (socket is null) await client!.GetStream().WriteAsync(bytes, timeout.Token);
+                else await socket.SendAsync(bytes.AsMemory(sizeof(int)), WebSocketMessageType.Text, true, timeout.Token);
+                Interlocked.Add(ref queuedBytes, -bytes.Length);
             }
         }
-        finally { client.Dispose(); }
+        finally { client?.Dispose(); socket?.Abort(); }
     }
 }
 
@@ -140,13 +171,33 @@ public sealed class TcpHost
     private readonly ServerSettings settings;
     private readonly Platform platform;
     public TcpHost(ServerSettings settings, Platform platform) { this.settings = settings; this.platform = platform; }
+    // Both transports submit commands to one single-reader platform loop.
+    private readonly Channel<HostEvent> input = Channel.CreateBounded<HostEvent>(
+        new BoundedChannelOptions(1024) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private readonly ConcurrentDictionary<long, Peer> peers = new();
+    private long sequence;
+
+    public Task AttachAsync(WebSocket socket, CancellationToken cancellation) =>
+        ServeAsync(new Peer(Interlocked.Increment(ref sequence), socket), cancellation);
+
+    private async Task ServeAsync(Peer peer, CancellationToken cancellation)
+    {
+        if (peers.Count >= settings.MaxConnections) { peer.Abort(); return; }
+        peers[peer.Id] = peer;
+        try { await peer.RunAsync(input.Writer, cancellation); }
+        finally { peers.TryRemove(peer.Id, out _); }
+    }
+
     public async Task RunAsync(CancellationToken cancellation)
     {
-        Channel<HostEvent> input = Channel.CreateBounded<HostEvent>(new BoundedChannelOptions(1024) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
         using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         TcpListener listener = new(IPAddress.Parse(settings.Listen), settings.Port);
-        ConcurrentDictionary<long, Task> clients = new(); ConcurrentDictionary<long, Peer> peers = new(); long sequence = 0;
-        listener.Start(); Console.WriteLine("Tenhou platform ready " + listener.LocalEndpoint);
+        ConcurrentDictionary<long, Task> clients = new();
+        if (settings.TcpEnabled)
+        {
+            listener.Start();
+            Console.WriteLine("Tenhou platform ready " + listener.LocalEndpoint);
+        }
         async Task Accept()
         {
             while (!lifetime.IsCancellationRequested)
@@ -154,8 +205,8 @@ public sealed class TcpHost
                 TcpClient client = await listener.AcceptTcpClientAsync(lifetime.Token);
                 if (peers.Count >= settings.MaxConnections) { client.Dispose(); continue; }
                 long id = Interlocked.Increment(ref sequence); Peer peer = new(id, client); peers[id] = peer;
-                Task task = peer.RunAsync(input.Writer, lifetime.Token); clients[id] = task;
-                _ = task.ContinueWith(completed => { clients.TryRemove(id, out _); peers.TryRemove(id, out _); },
+                Task task = ServeAsync(peer, lifetime.Token); clients[id] = task;
+                _ = task.ContinueWith(completed => { clients.TryRemove(id, out _); },
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
@@ -165,7 +216,7 @@ public sealed class TcpHost
             while (await timer.WaitForNextTickAsync(lifetime.Token))
                 await input.Writer.WriteAsync(new ClockTick(), lifetime.Token);
         }
-        Task accept = Accept(), pulse = Pulse();
+        Task accept = settings.TcpEnabled ? Accept() : Task.CompletedTask, pulse = Pulse();
         bool orderly = false;
         try
         {

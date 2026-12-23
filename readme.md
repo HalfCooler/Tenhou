@@ -45,6 +45,10 @@
 - 用 `.\Build-Tenhou.ps1 -Publish` 发布到 `build/publish/`。服务端需要 .NET 11 ASP.NET Core Runtime。
 - [取证材料](Facts/README.md)与[网页服务说明](docs/Tenhou.Server/WEB.md)包含本地快照准备步骤。
 
+## 浏览器好友桌
+
+运行 `.\Build-Tenhou.ps1 -Target Server -Publish`，在 `build/publish/Tenhou.Server/` 双击 `start-lan.cmd`。选热点网卡后，所有玩家打开启动窗口打印的网址。支持三麻、四麻的东风和半庄，以及人机练习。[联机与续打说明](docs/Tenhou.Server/WEB.md)
+
 ## 服务端启停与联机
 
 ```powershell
@@ -54,7 +58,7 @@
 dotnet .\build\Tenhou.Server\Tenhou.Server.dll --config .\Tenhou.Server\server.json
 ```
 
-网页默认地址为 <http://127.0.0.1:5085/4/>。TCP 默认监听 `127.0.0.1:10080`，数据目录相对配置文件解析（需保留的数据请放在 `build/` 之外）。联机时将 `server.json` 的 `listen` 改为对应 IPv4 地址，客户端选择“第三方服务器”连接；本机多开请使用不同的 `--config-dir`。
+网页默认地址为 <http://127.0.0.1:5085/play/>。TCP 默认监听 `127.0.0.1:10080`，数据目录相对配置文件解析（需保留的数据请放在 `build/` 之外）。联机时将 `server.json` 的 `listen` 改为对应 IPv4 地址，客户端选择“第三方服务器”连接；本机多开请使用不同的 `--config-dir`。
 
 ## 验证
 
@@ -76,7 +80,7 @@ dotnet .\build\Tenhou.Server.Tests\Tenhou.Server.Tests.dll --oracle .\build\Tenh
 
 ## TODO
 
-- 接入 Desktop 4K 第三方大厅与对局。
+- 评估在 Desktop 4K 1141 原版页面接入第三方牌桌的可行性。
 - 精进第三方对局演出。
 - 跨平台...？
 

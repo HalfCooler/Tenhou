@@ -20,12 +20,41 @@ namespace Tenhou.Server.Web;
 
 internal static class ResourceHost
 {
-    public static async Task RunAsync(string url, bool http, bool webSocket, CancellationToken shutdown)
+    public static async Task RunAsync(Protocol.TcpHost host, string url, bool http, bool webSocket, CancellationToken shutdown)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.WebHost.UseUrls(url);
         await using var app = builder.Build();
         var root = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        if (http)
+        {
+            app.MapGet("/", () => Results.Redirect("/play/"));
+            foreach (string name in new[] { "index.html", "table.css", "table.js" })
+            {
+                string mimeType = name switch { "index.html" => "text/html", "table.css" => "text/css", _ => "text/javascript" };
+                app.MapGet(name == "index.html" ? "/play/" : "/play/" + name,
+                    () => Results.File(Path.Combine(root, "play", name), mimeType));
+            }
+        }
+        if (webSocket)
+        {
+            app.UseWebSockets();
+            app.MapGet("/play/ws", async (HttpContext context) =>
+            {
+                if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
+                if (context.Request.Headers.Origin.ToString() != $"{context.Request.Scheme}://{context.Request.Host}")
+                { context.Response.StatusCode = 403; return; }
+                using var socket = await context.WebSockets.AcceptWebSocketAsync();
+                await host.AttachAsync(socket, app.Lifetime.ApplicationStopping);
+            });
+        }
+        if (File.Exists(Path.Combine(root, "snapshot", "1141.js"))) MapDesktop(app, root, http, webSocket);
+        await app.StartAsync(shutdown);
+        await app.WaitForShutdownAsync(shutdown);
+    }
+
+    private static void MapDesktop(WebApplication app, string root, bool http, bool webSocket)
+    {
         var snapshot = Path.Combine(root, "snapshot");
         var assets = Path.Combine(root, "assets");
         var resources = new Dictionary<string, (string Path, long Size)>();
@@ -79,7 +108,6 @@ internal static class ResourceHost
                 """);
 
             js = ReplaceChecked(js, "Ha.style.fontSize=k/cb/50", "Ha.style.fontSize=originalWidth/cb/50");
-            app.MapGet("/", () => Results.Redirect("/4/"));
             app.MapGet("/4/", () => Results.Text(html, "text/html"));
             app.MapGet("/4/latest.js", () => Results.Text(js, "text/javascript"));
             // No local event ad catalog. Use the client's built-in no-event branch.
@@ -108,7 +136,6 @@ internal static class ResourceHost
         }
         if (webSocket)
         {
-            app.UseWebSockets();
             app.MapGet("/ws", async (HttpContext context) =>
             {
                 if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
@@ -161,7 +188,5 @@ internal static class ResourceHost
                 catch (WebSocketException ex) when (ex.WebSocketErrorCode == WebSocketError.ConnectionClosedPrematurely) { }
             });
         }
-        await app.StartAsync(shutdown);
-        await app.WaitForShutdownAsync(shutdown);
     }
 }

@@ -182,7 +182,12 @@ public sealed partial class Platform
         if (table.Match is not RiichiMatch) throw new ArgumentException("Table does not accept riichi actions");
         int seat = table.Record.Humans.IndexOf(session.Token);
         if (table.Paused) { Restore(table, session.Token); return; }
-        if (table.Record.Stage != "play") throw new ArgumentException("Table not accepting actions");
+        // A timeout or another claim may resolve the window while a tap is in flight.
+        if (data.TryGetProperty("match_id", out var match) && match.ValueKind == JsonValueKind.String &&
+            match.GetString() != table.Record.Id) return;
+        if (table.Record.Stage != "play" || (data.TryGetProperty("window_id", out var window) &&
+            window.ValueKind == JsonValueKind.Number && window.TryGetInt32(out int id) && id != table.Windows[seat]))
+        { Restore(table, session.Token); return; }
         IReadOnlyList<MatchAction> actions = table.Match.GetActions(seat);
         (string matchId, int windowId, MatchAction action) = PlatformRiichiWire.DecodeStructuredAction(type, data, actions);
         if (matchId.Length > 0 && matchId != table.Record.Id) return;
@@ -223,11 +228,12 @@ public sealed partial class Platform
             else if (rooms.Count >= 9000) rejection = "ROOM_CAPACITY";
             else
             {
+                bool fullTable = options.Remove("full_table", out string? full) && full == "1";
                 string rule = message.Get("rule", "riichi");
                 Dictionary<string, string> normalized = new(rules.Get(rule).Normalize(options));
                 int number = Random.Shared.Next(1000, 10000);
                 while (rooms.ContainsKey(number)) number = 1000 + (number - 999) % 9000;
-                rooms.Add(number, new Room { Number = number, Owner = session.Token, Rule = rule, Options = normalized }); session.Room = number;
+                rooms.Add(number, new Room { FullTable = fullTable, Number = number, Owner = session.Token, Rule = rule, Options = normalized }); session.Room = number;
             }
         }
         else if (message.Tag == "ROOMJOIN")
