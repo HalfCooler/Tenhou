@@ -20,4 +20,4 @@ node probe.cjs
 
 ## 本地 Web C/S
 
-从仓库根目录运行 `dotnet run --project Tenhou.Server`，浏览器打开 <http://127.0.0.1:5085/4/>。日常运行无需 Node 或 Playwright。见 [服务说明](../../../docs/Tenhou.Server/WEB.md)。
+从仓库根目录运行 `dotnet run --project Tenhou.Server`，浏览器打开 <http://127.0.0.1:5085/4/>。点击「游客登录」进入本地好友房。日常运行无需 Node 或 Playwright。见 [服务说明](../../../docs/Tenhou.Server/WEB.md)。

@@ -28,18 +28,14 @@ internal static class ResourceHost
         var root = Path.Combine(AppContext.BaseDirectory, "wwwroot");
         if (http)
         {
-            app.MapGet("/", () => Results.Redirect("/play/"));
-            foreach (string name in new[] { "index.html", "table.css", "table.js" })
-            {
-                string mimeType = name switch { "index.html" => "text/html", "table.css" => "text/css", _ => "text/javascript" };
-                app.MapGet(name == "index.html" ? "/play/" : "/play/" + name,
-                    () => Results.File(Path.Combine(root, "play", name), mimeType));
-            }
+            app.MapGet("/", () => Results.Redirect("/4/"));
+            app.MapGet("/play/", () => Results.Redirect("/4/"));
+            app.MapGet("/4/lan.js", () => Results.File(Path.Combine(root, "desktop", "lan.js"), "text/javascript"));
         }
         if (webSocket)
         {
             app.UseWebSockets();
-            app.MapGet("/play/ws", async (HttpContext context) =>
+            app.MapGet("/4/game", async (HttpContext context) =>
             {
                 if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
                 if (context.Request.Headers.Origin.ToString() != $"{context.Request.Scheme}://{context.Request.Host}")
@@ -49,6 +45,11 @@ internal static class ResourceHost
             });
         }
         if (File.Exists(Path.Combine(root, "snapshot", "1141.js"))) MapDesktop(app, root, http, webSocket);
+        else if (http)
+        {
+            app.Logger.LogWarning("Desktop 4K 1141 snapshot missing from {Root}", root);
+            app.MapGet("/4/", () => Results.Text("缺少 Desktop 4K 1141 快照，请按 docs/Tenhou.Server/WEB.md 准备资源后重新发布。", statusCode: 503));
+        }
         await app.StartAsync(shutdown);
         await app.WaitForShutdownAsync(shutdown);
     }
@@ -98,6 +99,8 @@ internal static class ResourceHost
             var js = File.ReadAllText(Path.Combine(snapshot, "1141.js"));
             js = ReplaceChecked(js, "https://cdn.tenhou.net/", "/");
             js = ReplaceChecked(js, "https://tenhou.net/4/err.cgi", "/4/err.cgi");
+            html = ReplaceChecked(html, "<body>", "<body><script src='/4/lan.js'></script>");
+            js = ReplaceChecked(js, """g=ua(new WebSocket("wss://b-wk.mjv.jp"),""", "g=ua(new window.DesktopLan(),");
             js = ReplaceChecked(js, "\"wss://b-wk.mjv.jp\"", """(location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws" """);
             // Preserve the original display rectangle. Only the backing canvas and its packs use a supported size.
             js = ReplaceChecked(js, "var h=b/k,a=", $$"""
@@ -107,7 +110,29 @@ internal static class ResourceHost
                 var h=b/k,a=
                 """);
 
-            js = ReplaceChecked(js, "Ha.style.fontSize=k/cb/50", "Ha.style.fontSize=originalWidth/cb/50");
+            js = ReplaceChecked(js, "Ha.style.fontSize=k/cb/50", "Ha.style.fontSize=Math.min(originalWidth,b)/cb/50");
+            // A later animation callback can remove the sprite after Tb has batched its offset.
+            js = ReplaceChecked(js, "b=b[5]||n.ra;", "b=b[5]||n.ra;if(!n.c)continue;");
+            // Use the native log-to-REINIT reducer for a masked, local-seat history.
+            js = ReplaceChecked(js, "Nb.REINIT=Nb.INIT;", """
+                Nb.REINIT=Nb.INIT;
+                window.DesktopLan.fold=function(frames){
+                    var init=frames[0];init.hai0=init.hai;
+                    frames.forEach(function(f){f.tag=f.tag.toUpperCase();Lb.Wc(f)});
+                    var result=Rb(frames,0,-1);
+                    delete result.hai1;delete result.hai2;delete result.hai3;
+                    return result;
+                };
+                window.DesktopLan.replay=function(frame){Nb.cb(Lb.Wc(frame))};
+                """);
+            // The LAN sanma engine reserves eight replacement tiles, four more than 1141.
+            js = ReplaceChecked(js, "122-e[0]-Mb.Ob", "122-e[0]-Mb.Ob-(U.a==1&&(U.I&t.l)?4:0)");
+            // Match the resize handler when the view is smaller than the selected pack.
+            js = ReplaceChecked(js, """var p="TAIKYOKU"==h.tag""",
+                """a.parentNode.style.transform="scale("+(T.la.offsetWidth/a.parentNode.offsetWidth)+")";var p="TAIKYOKU"==h.tag""");
+            js = ReplaceChecked(js, "https://tenhou.net/0/wg/", "/4/wg/");
+            app.MapGet("/4/wg/{id}.js", () => Results.Text("wg([]);", "text/javascript"));
+            app.MapGet("/favicon.ico", () => Results.NoContent());
             app.MapGet("/4/", () => Results.Text(html, "text/html"));
             app.MapGet("/4/latest.js", () => Results.Text(js, "text/javascript"));
             // No local event ad catalog. Use the client's built-in no-event branch.

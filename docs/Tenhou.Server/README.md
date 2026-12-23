@@ -2,7 +2,7 @@
 
 .NET 11 / C# 15 跨平台服务端（显式 `using`、nullable、无 `unsafe`、无原生/Windows API 依赖），代码位于 `Tenhou.Server/src/`。
 
-网页与 WebSocket 共用本机 5085 端口。浏览器好友桌位于 `/play/`，仅 `/4/` 资源验证需要本地 1141 快照，详见[准备资源与服务配置](WEB.md)。
+网页与 WebSocket 共用本机 5085 端口。浏览器好友桌位于 `/4/`，需要本地 Desktop 4K 1141 快照，详见[准备资源与服务配置](WEB.md)。
 
 ## 构建与运行
 

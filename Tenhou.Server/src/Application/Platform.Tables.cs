@@ -208,7 +208,6 @@ public sealed partial class Platform
     }
     private void Flush(Table table, bool opening = false)
     {
-        int before = table.Cursor;
         RefreshWindows(table);
         if (table.Match.IsComplete && !table.Record.Settled) Settle(table);
         bool paced = table.Presentation.SupportsAnimation && table.Record.Humans.Any(t => presence[t].Presentation);
@@ -224,8 +223,9 @@ public sealed partial class Platform
                 string token = table.Record.Humans[s];
                 if (table.Match is RiichiMatch riichi && presence[token].Peer is { Modern: true } modernPeer)
                 {
-                    if (!modernPeer.Browser)
-                        modernPeer.SendJson(PlatformRiichiWire.ProjectEvent(table.Record.Id, table.Cursor, e, s, riichi.Options.OpenHands));
+                    if (modernPeer.Browser)
+                        modernPeer.SendJson(PlatformWire.Encode("DesktopEvent", DesktopFrame(table.Match.Events, s, table.Cursor)));
+                    else modernPeer.SendJson(PlatformRiichiWire.ProjectEvent(table.Record.Id, table.Cursor, e, s, riichi.Options.OpenHands));
                 }
                 else
                     Send(token, table.Presentation.Project(e, s, table.Presentation.GameTag == "VGO" ? table.Windows[s] : table.Match.Events.Count));
@@ -258,15 +258,25 @@ public sealed partial class Platform
                 if (changed && table.Match is RiichiMatch && presence[table.Record.Humans[s]].Peer is { Modern: true } modernPeer)
                 {
                     ActionWindowOpenedDto? window = BuildActionWindow(table, s);
-                    if (!modernPeer.Browser && window is not null) modernPeer.SendJson(PlatformRiichiWire.EncodeActionWindow(window));
+                    if (window is not null) modernPeer.SendJson(PlatformRiichiWire.EncodeActionWindow(window));
                 }
             }
         }
-        // One private view per batch, including legal actions.
-        if (table.Cursor != before && table.Match is RiichiMatch)
-            for (int seat = 0; seat < table.Record.Humans.Count; seat++)
-                if (presence[table.Record.Humans[seat]].Peer is { Browser: true } browser)
-                    browser.SendJson(PlatformRiichiWire.EncodeSnapshot(BuildMatchSnapshot(table, seat)));
+    }
+
+    private static Dictionary<string, string> DesktopFrame(IReadOnlyList<MatchEvent> events, int viewer, int cursor)
+    {
+        // The original client rotates around four directions, including the vacant sanma seat.
+        var e = events[cursor - 1];
+        WireMessage local = Wire.ProjectMessage(e, viewer, false, cursor);
+        var fields = local.Attributes;
+        fields["tag"] = local.Tag;
+        // OWARI closes 1141's game socket. Send it only on the last win of a multi-ron.
+        if (cursor < events.Count && events[cursor].Payload is WinningHandSettledEvent)
+            fields.Remove("owari");
+        if (e.Payload is RiichiAcceptedEvent reach)
+            fields["ten"] = string.Join(',', Enumerable.Range(0, 4).Select(i => reach.Scores[(i + viewer) % 4] / 100));
+        return fields;
     }
     private static void RefreshWindows(Table table)
     {
@@ -403,7 +413,28 @@ public sealed partial class Platform
             string offer = Offer(table, seat);
             table.Windows[seat] = offer.Length == 0 ? 0 : table.Match.Events.Count;
             table.WindowOffers[seat] = offer;
-            modernPeer.SendJson(PlatformRiichiWire.EncodeSnapshot(BuildMatchSnapshot(table, seat)));
+            if (modernPeer.Browser)
+            {
+                // Rebuild only this round. Project before sending, including during recovery.
+                var events = table.Match.Events;
+                int start = events.Count - 1;
+                while (start >= 0 && events[start].Payload is not RoundStartedEvent) start--;
+                List<Dictionary<string, string>> frames = [];
+                int cut = 0;
+                if (start >= 0)
+                    for (int i = start; i < events.Count; i++)
+                    {
+                        if (events[i].Payload is TileDrawnEvent { Replacement: false }) cut = frames.Count;
+                        frames.Add(DesktopFrame(events, seat, i + 1));
+                    }
+                modernPeer.SendJson(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    version = 2, type = "DesktopRestore",
+                    data = new { assigned = BuildMatchAssigned(table, seat), players = BuildMatchPlayers(table),
+                        stage = table.Record.Stage, frames, cut, window = BuildActionWindow(table, seat) }
+                }));
+            }
+            else modernPeer.SendJson(PlatformRiichiWire.EncodeSnapshot(BuildMatchSnapshot(table, seat)));
             if (table.Record.VoteUntil > 0) ExitSnapshot(table, token);
             return;
         }

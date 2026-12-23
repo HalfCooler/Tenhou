@@ -26,7 +26,7 @@
     <None Update="tests/McrFixtures.json" TargetPath="McrFixtures.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup Condition="'$(BuildTests)' != 'true'">
-    <None Update="wwwroot/play/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="wwwroot/desktop/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../Facts/Desktop4K/Origin/index.html;../Facts/Desktop4K/Origin/1141.js;../Facts/Desktop4K/Origin/inflate_min.js;../Facts/Desktop4K/Origin/*.png;../Facts/Desktop4K/Origin/*.jpg;../Facts/Desktop4K/Origin/*.ttf;../Facts/Desktop4K/Origin/string20220614_*.json"
              Link="wwwroot/snapshot/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../Tenhou.Client.Windows/assets/packs/_obj?_*x*.dat;../Tenhou.Client.Windows/assets/packs/_res2.dat"

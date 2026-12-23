@@ -40,7 +40,7 @@ public static class Program
                     throw new ArgumentException("Specify a local IPv4 address and configure webUrl");
                 var uri = new UriBuilder(settings.WebUrl) { Host = address.ToString() };
                 settings = settings with { WebUrl = uri.Uri.GetLeftPart(UriPartial.Authority) };
-                Console.WriteLine($"Open {settings.WebUrl}/play/ on the host and phones");
+                Console.WriteLine($"Open {settings.WebUrl}/4/ on the host and phones");
             }
             RuleRegistry rules = new(); rules.Register(new RiichiRuleSet()); rules.Register(new SichuanRuleSet()); rules.Register(new GuobiaoRuleSet());
             PresentationRegistry presentations = new(); presentations.Register("riichi-v1", values => new RiichiPresentation(values));

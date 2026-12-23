@@ -127,6 +127,12 @@ public static class Wire
     }
     public static string Project(MatchEvent e, int viewer, bool openHands, int window)
     {
+        WireMessage message = ProjectMessage(e, viewer, openHands, window);
+        return Encode(message.Tag, message.Attributes);
+    }
+
+    internal static WireMessage ProjectMessage(MatchEvent e, int viewer, bool openHands, int window)
+    {
         (string tag, Dictionary<string, string> data) = ToLegacyRiichi(e);
         int Rotate(int s) => (s - viewer + 4) % 4;
         if (tag == "INIT")
@@ -163,7 +169,7 @@ public static class Wire
         }
         if (e.Hints.TryGetValue(viewer, out int hint) && hint != 0) data["t"] = hint.ToString(CultureInfo.InvariantCulture);
         data["window"] = window.ToString(CultureInfo.InvariantCulture);
-        return Encode(tag, data);
+        return new WireMessage(tag, data);
     }
     public static MatchAction Decode(WireMessage m, IReadOnlyList<MatchAction> options, int declared)
     {
