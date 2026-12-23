@@ -4,7 +4,7 @@
 
 | 项目 | 文档 |
 | --- | --- |
-| Tenhou.Client | [客户端总览](Tenhou.Client/README.md)、[架构基线与原版回归计划](Tenhou.Client/ARCHITECTURE.md)、[天凤 Windows 官方连接协议](Tenhou.Client/OFFICIAL-PROTOCOL.md)、[原版样本库与会话采集](Tenhou.Client/ORIGIN.md)、[TrueType 文字目录](../Tenhou.Client/assets/text/README.md)、[第三方许可](Tenhou.Client/THIRD-PARTY-NOTICES.md) |
-| Tenhou.Client.Tests | [客户端专项检查](Tenhou.Client.Tests/README.md) |
-| Tenhou.Server | [服务端说明](Tenhou.Server/README.md)、[架构](Tenhou.Server/ARCHITECTURE.md)、[规则](Tenhou.Server/RULES.md)、[协议](Tenhou.Server/PROTOCOL.md)、[验证记录](Tenhou.Server/VALIDATION.md)、[第三方许可](Tenhou.Server/THIRD-PARTY-NOTICES.md) |
-| Tenhou.Server.Tests | [服务端测试](Tenhou.Server.Tests/README.md) |
+| Tenhou.Client.Windows | [客户端总览](Tenhou.Client.Windows/README.md)、[架构基线与原版回归计划](Tenhou.Client.Windows/ARCHITECTURE.md)、[天凤 Windows 官方连接协议](../Facts/Windows/docs/OFFICIAL-PROTOCOL.md)、[原版样本库与会话采集](../Facts/Windows/docs/ORIGIN.md)、[TrueType 文字目录](../Tenhou.Client.Windows/assets/text/README.md)、[第三方许可](Tenhou.Client.Windows/THIRD-PARTY-NOTICES.md) |
+| Tenhou.Client.Windows.Tests | [客户端专项检查](Tenhou.Client.Windows/TESTS.md) |
+| Tenhou.Server | [服务端说明](Tenhou.Server/README.md)、[架构](Tenhou.Server/ARCHITECTURE.md)、[网页与 WebSocket](Tenhou.Server/WEB.md)、[规则](Tenhou.Server/RULES.md)、[协议](Tenhou.Server/PROTOCOL.md)、[验证记录](Tenhou.Server/VALIDATION.md)、[第三方许可](Tenhou.Server/THIRD-PARTY-NOTICES.md) |
+| Tenhou.Server.Tests | [服务端测试](Tenhou.Server/TESTS.md) |

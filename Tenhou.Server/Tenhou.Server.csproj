@@ -1,6 +1,8 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>15.0</LangVersion>
     <RootNamespace>Tenhou.Server</RootNamespace>
@@ -12,11 +14,30 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(BuildTests)' == 'true'">
+    <StartupObject>Tenhou.Server.Tests.Program</StartupObject>
+    <AssemblyName>Tenhou.Server.Tests</AssemblyName>
+    <OutputPath>bin/Tests/$(Configuration)/</OutputPath>
+    <IntermediateOutputPath>obj/Tests/$(Configuration)/</IntermediateOutputPath>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(BuildTests)' == 'true'">
+    <Compile Include="tests/src/**/*.cs" />
+    <None Update="tests/McrFixtures.json" TargetPath="McrFixtures.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(BuildTests)' != 'true'">
+    <None Include="../Facts/Desktop4K/Origin/index.html;../Facts/Desktop4K/Origin/1141.js;../Facts/Desktop4K/Origin/inflate_min.js;../Facts/Desktop4K/Origin/*.png;../Facts/Desktop4K/Origin/*.jpg;../Facts/Desktop4K/Origin/*.ttf;../Facts/Desktop4K/Origin/string20220614_*.json"
+             Link="wwwroot/snapshot/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../Tenhou.Client.Windows/assets/packs/_obj?_*x*.dat;../Tenhou.Client.Windows/assets/packs/_res2.dat"
+             Link="wwwroot/assets/packs/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../Tenhou.Client.Windows/assets/shadows/_sdw0_*x*.dat"
+             Link="wwwroot/assets/shadows/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="src/**/*.cs" />
-    <None Update="server.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="server.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="manage-server.ps1;start-server.cmd;stop-server.cmd"
-          CopyToOutputDirectory="PreserveNewest" />
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../docs/Tenhou.Server/*.md" Link="docs/%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../docs/Tenhou.Server/licenses/**" Link="docs/licenses/%(RecursiveDir)%(Filename)%(Extension)"

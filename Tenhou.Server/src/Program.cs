@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,17 +40,19 @@ public static class Program
             Console.CancelKeyPress += cancel;
             using PosixSignalRegistration? termination = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGTERM,
                 context => { context.Cancel = true; shutdown.Cancel(); });
-            Task host = new TcpHost(settings, platform).RunAsync(shutdown.Token);
-            Task control = ControlEndpoint.ListenAsync(settings, shutdown);
+            List<Task> services = [ControlEndpoint.ListenAsync(settings, shutdown)];
+            if (settings.TcpEnabled) services.Add(new TcpHost(settings, platform).RunAsync(shutdown.Token));
+            if (settings.WebUrl is string url && (settings.HttpEnabled || settings.WebSocketEnabled))
+                services.Add(Web.ResourceHost.RunAsync(url, settings.HttpEnabled, settings.WebSocketEnabled, shutdown.Token));
             try
             {
-                Task completed = await Task.WhenAny(host, control); await completed;
+                Task completed = await Task.WhenAny(services); await completed;
             }
             finally
             {
                 await shutdown.CancelAsync();
                 Console.CancelKeyPress -= cancel;
-                await Task.WhenAll(host, control);
+                await Task.WhenAll(services);
             }
             return 0;
         }

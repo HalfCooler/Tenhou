@@ -14,8 +14,8 @@ from threading import Event, Lock
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = Path(__file__).with_name("origin-session-hook.js")
-ORIGIN_EXE = ROOT / "Tenhou.Client.Origin" / "tenhou" / "tenhou.exe"
-ORIGIN_LAUNCHER = ROOT / "Tenhou.Client.Origin" / "launcher.exe"
+ORIGIN_EXE = ROOT / "Facts/Windows/Origin" / "tenhou" / "tenhou.exe"
+ORIGIN_LAUNCHER = ROOT / "Facts/Windows/Origin" / "launcher.exe"
 ORIGIN_SHA256 = "96164cdb63e043541c27572a22b895072a8f9a0a0ee97d877a3cb340e327ffe6"
 FORMAT = "tenhou-origin-session/1"
 RAW_FORMAT = "tenhou-origin-session-raw/1"

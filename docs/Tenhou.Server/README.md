@@ -2,14 +2,16 @@
 
 .NET 11 / C# 15 跨平台服务端（显式 `using`、nullable、无 `unsafe`、无原生/Windows API 依赖），代码位于 `Tenhou.Server/src/`。
 
+网页与 WebSocket 共用本机 5085 端口。启用网页需要本地 1141 快照，详见[准备资源与服务配置](WEB.md)。
+
 ## 构建与运行
 
 ```powershell
-.\Build-Tenhou -Target Tenhou.Server
-dotnet run --project Tenhou.Server -c Release -- --config Tenhou.Server/server.json
+.\Build-Tenhou -Target Server
+dotnet run --project Tenhou.Server -c Release -- --config server.json
 
 # 优雅停止（也可 Ctrl+C 或 SIGTERM）
-dotnet run --project Tenhou.Server -c Release -- --config Tenhou.Server/server.json --stop
+dotnet run --project Tenhou.Server -c Release -- --config server.json --stop
 
 # 独立发布
 dotnet publish Tenhou.Server -c Release -r win-x64 --self-contained true -o build/server-win-x64

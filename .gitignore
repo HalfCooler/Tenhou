@@ -8,6 +8,8 @@ build/
 Tenhou.Server/data/
 Tenhou.Server/server.local.json
 **/platform-session-*.txt
-/Tenhou.Client.Origin/signin.txt
+/Facts/Desktop4K/Origin/
+__pycache__/
+/Facts/Windows/Origin/signin.txt
 
 ~$*

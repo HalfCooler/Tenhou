@@ -19,4 +19,4 @@
 
 扩展新规则时，实现并注册 `IRuleSet`、`IMatch`，提供设置与完整规则测试。能使用 `mahjong-v1` 的玩法可以复用通用牌桌；需要新牌具或新视觉语义时添加独立 presentation 与相应客户端 renderer。仅完成接口、未具备可玩实现的规则不应放入目录。
 
-`Tenhou.Server.Tests/src/native-riichi-reference` 是冻结的旧规则比较样本，仅构建为可选测试程序。生产构建不编译这些源文件。
+`Tenhou.Server/tests/src/native-riichi-reference` 是冻结的旧规则比较样本，仅构建为可选测试程序。生产构建不编译这些源文件。

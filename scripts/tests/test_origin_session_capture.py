@@ -159,7 +159,7 @@ class OriginSessionCapture(unittest.TestCase):
                 events,
                 [
                     ("device.on", "child-added"),
-                    ("spawn", "launcher.exe", "Tenhou.Client.Origin"),
+                    ("spawn", "launcher.exe", "Origin"),
                     ("attach", 1001),
                     ("session.on", 1001, "detached"),
                     ("enable_child_gating", 1001),

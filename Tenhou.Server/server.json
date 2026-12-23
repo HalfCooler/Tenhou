@@ -1,4 +1,8 @@
 {
+  "tcpEnabled": true,
+  "webUrl": "http://127.0.0.1:5085",
+  "httpEnabled": true,
+  "webSocketEnabled": true,
   "listen": "127.0.0.1",
   "port": 10080,
   "dataDirectory": "data",

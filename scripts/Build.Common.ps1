@@ -6,11 +6,12 @@ function Remove-TenhouBuildOutput {
     $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $project = [IO.Path]::GetFullPath($ProjectDirectory)
     if ((Split-Path $project -Parent) -ne $repository -or
-        (Split-Path $project -Leaf) -notin @('Tenhou.Client', 'Tenhou.Client.Tests', 'Tenhou.Server', 'Tenhou.Server.Tests')) {
+        (Split-Path $project -Leaf) -notin @('Tenhou.Client.Windows', 'Tenhou.Server')) {
         throw "Not a Tenhou project directory: $project"
     }
     foreach ($path in @((Join-Path $project 'bin'), (Join-Path $project 'obj'),
-            (Join-Path $repository ('build/' + (Split-Path $project -Leaf))))) {
+            (Join-Path $repository ('build/' + (Split-Path $project -Leaf))),
+            (Join-Path $repository ('build/' + (Split-Path $project -Leaf) + '.Tests')))) {
         $resolved = [IO.Path]::GetFullPath($path)
         if (!$resolved.StartsWith($repository + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Refusing to clean outside the repository: $resolved"
@@ -29,8 +30,9 @@ function Remove-TenhouBuildOutput {
 }
 
 function Copy-TenhouBuildOutput {
-    param([string]$ProjectDirectory, [string]$SourceDirectory, [string]$ResourceCleanupScript, [string]$CMake)
+    param([string]$ProjectDirectory, [string]$SourceDirectory, [string]$ResourceCleanupScript, [string]$CMake, [switch]$Tests)
     $destination = Join-Path $PSScriptRoot ('../build/' + (Split-Path $ProjectDirectory -Leaf))
+    if ($Tests) { $destination += ".Tests" }
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
     if ($ResourceCleanupScript) {
         $CMake = Resolve-TenhouExecutable $CMake 'cmake'

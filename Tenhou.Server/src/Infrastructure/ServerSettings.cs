@@ -12,6 +12,10 @@ namespace Tenhou.Server.Infrastructure;
 public sealed record ServerSettings
 {
     public string Listen { get; init; } = "127.0.0.1";
+    public bool TcpEnabled { get; init; } = true;
+    public string? WebUrl { get; init; }
+    public bool HttpEnabled { get; init; } = true;
+    public bool WebSocketEnabled { get; init; } = true;
     public int Port { get; init; } = 10080;
     public string DataDirectory { get; init; } = "data";
     public int MaxConnections { get; init; } = 64;
@@ -39,7 +43,8 @@ public sealed record ServerSettings
         path = Path.GetFullPath(path);
         ServerSettings settings = JsonSerializer.Deserialize<ServerSettings>(File.ReadAllText(path), Json)
             ?? throw new InvalidDataException("Empty server configuration");
-        if (!IPAddress.TryParse(settings.Listen, out _) || settings.Port is < 0 or > 65535
+        if ((!settings.TcpEnabled && (settings.WebUrl is null || !(settings.HttpEnabled || settings.WebSocketEnabled)))
+            || !IPAddress.TryParse(settings.Listen, out _) || settings.Port is < 0 or > 65535
             || settings.MaxConnections is < 1 or > 4096 || settings.MaxTables is < 1 or > 1000
             || settings.BotDelayMs is < 0 or > 60000 || settings.MatchWaitMs is < 0 or > 600000
             || string.IsNullOrWhiteSpace(settings.DataDirectory)) throw new InvalidDataException("Invalid server configuration");
