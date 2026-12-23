@@ -7,4 +7,5 @@
   </Project>
   <Project Path="Tenhou.Server/Tenhou.Server.csproj" />
   <Project Path="Tenhou.Server.Tests/Tenhou.Server.Tests.csproj" />
+  <Project Path="Tenhou.Server.Web/Tenhou.Server.Web.csproj" />
 </Solution>
