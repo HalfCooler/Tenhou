@@ -1,126 +1,127 @@
-# 回归原版 XML 语义重构方案
+# 从 0c178ea 到原版协议完整回归
 
-## 1. 目标与核心原则
+本文件是实施计划。基线为 0c178ea，以下各阶段尚待实施和验收。原方案保留在 Git 历史中。原第 2 节三项决策继续生效，新增决策取代原来长期保留平台登录、好友房和 JsonStore 的安排。
 
-将 `Tenhou.Server`、`Tenhou.Client.Windows` 与 Desktop 4K（`1141.js`）三端的第三方协议从“XML + JSON v2 + Desktop 特供混合层”收敛回**单一的原版 XML 语义**：
+## 执行入口
 
-1. **语义统一**：
-   - 标准三/四人立直对局、大厅与断线重连 **100% 沿用官方原版 XML 语义**（`GO` / `GOK` / `UN` / `TAIKYOKU` / `SAIKAI` / `NEXTREADY` / `INIT` / `REINIT` / `T-W` / `D-G` / `N` / `REACH` / `DORA` / `AGARI` / `RYUUKYOKU` / `PROF` / `BYE`）。
-   - 官方未提供的平台能力（游客/账号 `SESSION` 与 `resume_token`、大厅面板切换 `SWITCHPANEL`、登出 `LOGOUT`、好友房 `ROOM*`、改名 `SETNAME`、暂停 `PAUSED`、解散投票 `EXIT`/`EXITVOTE`/`TABLEEND`、四川/国标变体 `VGO`/`VSTATE`/`VACT`）继续以**同风格扁平扩展标签**承载。
-2. **线格式随入口同构映射**：
-   - **TCP 10080（Windows）**：UTF-8 扁平 XML + NUL 分隔（`<TAG k="v" .../>\0`），与官方服务器帧格式一致。
-   - **WebSocket `/4/game`（Desktop 4K）**：与 XML 一一对应的扁平 JSON 对象（`{"tag":"TAG","k":"v",...}`），与 `1141.js` 原生 WebSocket 协议同构。
-   - 服务端内部只操作统一的 `WireMessage(Tag, Attributes)`，仅在 `Peer` 传输出口/入口做无损编解码。
-3. **保留真正有价值的现代化资产**：
-   - 服务端领域层（`Tenhou.Server/src/Rules/` 的 `IMatch`、`RiichiEvents`、`JsonStore`）保持强类型不变；
-   - `resume_token` 随机凭据（服务端存哈希 + Windows 客户端 DPAPI 持久化 `platform-resume.dat`）保留；
-   - 在 [PROTOCOL.md](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/docs/Tenhou.Server/PROTOCOL.md) 维护一份完整的**协议语义翻译表**，解决可读性问题。
+由蜂群（Subagent）分工执行。只约定任务、文件所有权、证据和交接格式，不假设特定 CLI 参数、共享记忆或自动合并能力。无法隔离多个执行者时按相同任务卡串行完成。本文和附件共同构成实施要求。
 
----
+| 文档 | 用法 |
+|---|---|
+| [任务卡 TASKS.md](docs/regression/TASKS.md) | 25 张任务卡，按 ID 领取，规定改动范围、动作与验收 |
+| [匹配规范 FIFO.md](docs/regression/FIFO.md) | 用户原文、队列不变量、事件触发、失败边界、F01 至 F16 |
+| [实施台账 TRACKER.md](docs/regression/TRACKER.md) | 集成人维护唯一进度，记录依赖、执行者和证据 |
+| [验收手册 CHECKS.md](docs/regression/CHECKS.md) | K1 至 K6 命令、测试环境、12 格整局矩阵与故障用例 |
 
-## 2. 确认的设计决策
+### 可复制给调度模型的首轮指令
 
-1. **彻底移除 TCP 端口上的 4 字节大端 JSON v2 分帧**
-   - 直接移除，同步移除客户端 `--legacy-service` 参数。当前服务端与客户端在同一仓库内同步演进，无需保留历史 v2 兼容包袱。
-2. **断线重连统一收敛为标准原版 `REINIT`**
-   - `Tenhou.Client.Windows`（[online_game.cpp](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Client.Windows/src/online_game.cpp#L220-L366)）和 `1141.js`（`Nb.REINIT = Nb.INIT`）均原生支持 `REINIT`。服务端统一生成标准 `REINIT`（加当前未决尾帧），即可同时砍掉 `MatchSnapshot`、`DesktopRestore` 以及 [ResourceHost.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Web/ResourceHost.cs#L116-L126) 里的 `DesktopLan.fold` 注入。
-3. **立直指令回归原版两步（`REACH` + `D`）**
-   - `1141.js` 和 `Tenhou.Client.Windows` 官方路径原生就是先发 `REACH` 再发 `D`；回归后两端对局逻辑完全一致，不再需要 `lan.js` 拦截 `REACH` 本地伪造回显。
-
----
-
-## 3. 分阶段实施计划
-
-```mermaid
-flowchart LR
-    P1["Phase 1: 服务端统一出口与 REINIT"] --> P2["Phase 2: Desktop 4K lan.js 瘦身"]
-    P1 --> P3["Phase 3: Windows 端移除 v2 双轨"]
-    P2 --> P4["Phase 4: 协议翻译表与文档收口"]
-    P3 --> P4
+```text
+你是 Tenhou 回归项目的集成人。先读 REGRESSION_PLAN.md 与 docs/regression 下四份配套文件。
+检查当前 Git 基线、未提交差异和本轮文档是否在各工作区可见。保护已有修改。
+先核对 TRACKER，首次仅分派 B01、B02。后续按依赖自动推进，直到全部通过或只余明确阻塞。
+每个执行者只领一张卡。交代基线、读写集、前置证据、必测项、禁止事项与报告路径。
+按任务卡执行实际修改及测试。不得把写出计划、生成文件、编译通过或子任务自报完成当成验收。
+每轮合并前审查真实 diff，合并后复测，再由你更新 TRACKER。发现冲突按本页规则处理。
+交接时报告已验收 ID、失败与阻塞、当前版本、仍在运行的任务、下一批可执行 ID。
+未经另外授权不连接官方服务、不发布、不推送、不覆盖现有数据，不修改 Facts/Desktop4K/Origin。
 ```
 
-### Phase 1：服务端协议层与传输出口收口（`Tenhou.Server`）
+### 分派给单个执行者的模板
 
-**目标**：消除 `Modern` / `Browser` / legacy 三分支，所有入口统一走 `WireMessage`。
+```text
+任务 ID = <唯一 ID>，起点 = <版本及必要前置差异>，角色 = <角色>
+先读主计划、对应任务卡、前置报告与 CHECKS。涉及预约时逐条读 FIFO。
+独占写集 = <文件或模块>，只读依赖 = <列表>，禁止改动 = <共享文件>
+先写出当前行为、期望行为与能失败的用例，再实施最小完整改动，最后执行 <测试编号>。
+有新写集冲突立即交集成人处理，继续不冲突的工作。禁止顺手重构、跳过失败或削弱断言。
+仅写自己的 evidence/<ID>.md，不改 TRACKER。报告接口变动、命令、退出码、差异与未测项。
+```
 
-1. **扩展 [Wire.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Protocol/Wire.cs)**
-   - 新增 `EncodeFlatJson(WireMessage)` 与 `ParseFlatJson(string)`：实现 `WireMessage(Tag, Attributes)` ↔ `{"tag":"TAG","k":"v"}` 无损互转（同样限制 64 KiB / 256 字段 / 仅扁平标量值，兼容 `1141.js` 的心跳 `<Z/>`）。
-   - 新增 `BuildReinit(RiichiMatch, viewer, window)`：从 `RiichiMatch` 状态按视角投影生成标准原版 `REINIT` 属性（`seed`、`ten`、`oya`、`hai`、`m0..m3`、`kawa0..kawa3` 含立直/摸切标记），并处理尾帧（当前待打/待鸣提示 `t`）。
-2. **简化 [TcpHost.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Protocol/TcpHost.cs)**
-   - 移除 `Peer.Modern`、`SendJson` 与 TCP 4 字节大端长度分帧逻辑；
-   - `Peer` 仅区分 `Browser`（WebSocket 文本帧，扁平 JSON）与 TCP（NUL 分隔 XML）；
-   - `Peer.Send(WireMessage)` 按传输类型自动调用 `Wire.Encode` 或 `Wire.EncodeFlatJson`。
-3. **统一 [Platform.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Application/Platform.cs)、[Platform.Commands.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Application/Platform.Commands.cs) 与 [Platform.Tables.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Application/Platform.Tables.cs)**
-   - 将 v2 保留命令收编为扁平标签：`RESUME`（凭据恢复）、`SWITCHPANEL`、`LOGOUT`、`SETNAME`、`ROOMREAD`，其余登录/建房/排队继续使用 `HELO`/`CAPS`/`ROOM*`/`JOIN`/`CHAT`；
-   - 消除 `Platform.Tables.cs` 中全部 `modernPeer` / `modernPeer.Browser` 分支：
-     - 立直开桌与局间推进统一走 `GO` → `GOK` → `UN` + `TAIKYOKU` → `NEXTREADY` → `INIT` → 摸打/鸣牌/立直/结算 → `BYE`；
-     - 保留多响仅在最后一胡下发 `owari` 的保护（避免 `1141.js` 提前关连接）以及 `REACH step=2` 携带 `ten`（`1141.js` 扣立直棒显示）；
-     - `Restore()` 统一走 `GO` → `UN` → `SAIKAI` → `REINIT`（+ 必要尾帧）流程，删除 `BuildMatchSnapshot`、`DesktopRestore`、`DesktopFrame`。
-4. **删除冗余文件**
-   - 删除 [PlatformRiichiWire.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Protocol/PlatformRiichiWire.cs)（481 行）与 [PlatformWire.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Protocol/PlatformWire.cs)（217 行）。
-5. **服务端测试验证**
-   - 将 `PlatformJsonChecks.cs` 重构为统一协议测试：覆盖 TCP XML 与 WebSocket 扁平 JSON 双入口、会话凭据恢复、好友房、三/四麻立直完整对局、多响与 `REINIT` 断线重连；
-   - 运行全部服务端测试（`Program.cs`、`OriginLobbyChecks.cs`、`SichuanChecks.cs`、`VariantChecks.cs`）。
+### 调度和合并规则
 
----
+1. 需求优先顺序为用户最新明确决定、FIFO 硬性要求与本页目标、任务卡、基线实现及历史文档。源代码是现状证据。未知官方行为用分端证据判定，不得靠投票或猜测填补。涉及未决协议事实时冻结受影响分支，继续独立任务。
+2. 集成人独占 TRACKER、共享测试入口和最终合并。任务卡需要写 Program.cs、CMake、项目引用时由集成人短期授予该卡独占权。其他执行者交付入口补丁或注册说明。不同 Platform partial 即使不在同一文件也共享状态，修改事务或生命周期时必须串行。
+3. 新工作区要能看到本计划及四份附件。仅从 0c178ea 建工作区会缺少计划改动。先同步当前文档快照和已完成依赖，再核对 git status。禁止用 reset、清空工作区或覆盖文件解决并行冲突。
+4. 每卡状态依次为 TODO → ACTIVE → REVIEW → DONE。失败退回 ACTIVE，环境缺失或依赖不明为 BLOCKED，写明复现、影响、解除条件。DONE 要求集成人核对差异及测试证据。若下游改变同一契约，重新打开受影响的验收项。主文档阶段清单只在相应卡全部通过后勾选。
+5. 默认仅在前置 DONE 后领取。C01 至 C04 是同一 Windows 变更批次，可由同一执行者按顺序接续已 REVIEW 的中间卡，在 C04 统一编译验收。Q01 若测试注册尚未合入，由集成人先接入并运行再交 Q02。P3、P4 中依赖对端的整局项统一在 I01 验收，上游卡必须先通过各自可独立运行的测试，未联调项明确挂到 I01。
+6. B02 记录的原有失败必须和新回归分开。不得删除失败测试、放宽资格、伪造成功帧、硬编码测试账号、以自动补位或延时规避竞态。不确定时报告最小失败样例，保留可复现证据。交接文档只含脱敏信息。
+7. 每轮复核变更文件、构建注册、协议生产者与消费者、失败处理、测试输出。每项证据至少包含版本、命令、实际结果、期望和未测范围。仅凭人工阅读代码不能将运行时行为标为 PASS。
 
-### Phase 2：Desktop 4K 适配层瘦身（`ResourceHost.cs` + `lan.js`）
+### 并行窗口
 
-**目标**：移除所有对局协议翻译与恢复注入 hack，让 `lan.js` 回归纯“局域网大厅 UI + 会话桥”。
+| 窗口 | 可同时推进的工作 | 收口条件 |
+|---|---|---|
+| 基线 | B01、B02 | 消息证据、基线测试、差异清单 |
+| 独立模块 | C01→C04、D01→D03、Q01、B03 | 各自满足前置，独立构建目录，Q01 不碰服务端入口 |
+| 身份和契约 | A01→A03；C04 后可独立做 V01 | 身份与恢复样本、变体协议表 |
+| 双端切换 | Q02→Q03、L01、W01 | 先约定 B01 样本和写集，I01 合并后实测 |
+| 变体 | V02、V03 | V04 双向联调，禁止单端切换后发布 |
+| 发布 | E01→E02 | 全矩阵、备份回滚、差异说明 |
 
-1. **清理 [ResourceHost.cs](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/src/Web/ResourceHost.cs)**
-   - 移除 `Nb.REINIT=Nb.INIT;` 处注入的 `window.DesktopLan.fold` 和 `window.DesktopLan.replay`（保留必要的资源路径、画布档位、三麻余牌数修正与缩放补丁）。
-2. **瘦身 [lan.js](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Server/wwwroot/desktop/lan.js)**（预计 397 行 → ~160–180 行）
-   - **删除**：`commands`/`calls` 映射表、`act()` 动作校验转换、`assign()`/`players()` 拼装、`restore()` 折叠重放、`ActionWindowOpened`/`DesktopEvent`/`DesktopRestore` 处理、`REACH` 本地拦截与 `localDiscard` 去重逻辑；
-   - **保留**：
-     - 局域网大厅 Shadow DOM 面板（游客昵称、创建/加入好友房、准备/取消、人机练习）；
-     - 会话恢复（`sessionStorage.lanToken` 走 `RESUME` / `SESSION`）；
-     - 局内「解散」按钮与 `EXITVOTE` 弹窗、`PAUSED` 提示、断网自动探测刷新；
-     - **直通路径**：所有标准对局消息（`GO`、`UN`、`TAIKYOKU`、`SAIKAI`、`INIT`、`REINIT`、`T-W`/`D-G`、`N`、`REACH`、`DORA`、`AGARI`、`RYUUKYOKU`、`PROF`）及上行动作（`GOK`、`NEXTREADY`、`D`、`N`、`REACH`、`BYE`）零翻译直通 `1141.js`。
-3. **浏览器端回归验证**
-   - 运行既有 Playwright 套件：
-     - `node Facts/Desktop4K/Tools/match-test.cjs http://127.0.0.1:5085 3 east`
-     - `node Facts/Desktop4K/Tools/match-test.cjs http://127.0.0.1:5085 3 south --calls`
-     - `node Facts/Desktop4K/Tools/match-test.cjs http://127.0.0.1:5085 4 east --calls`
-     - `node Facts/Desktop4K/Tools/web-test.cjs`
+## 1. 完成的定义
 
----
+自建部署只开放 L0000 段位场。Windows 与 Desktop 4K 从登录、预约到结算、重连和返厅均使用各自原版客户端理解的消息。两端可同桌，服务端只维护一套玩家身份、预约、牌桌和结算状态。官方连接配置和原版脚本保持独立，验证仅使用本地服务、自建身份和脱敏样本。
 
-### Phase 3：Windows 客户端移除 v2 双轨（`Tenhou.Client.Windows`）
+区分三个验收结论。旧协议删除看源码与构建，原版客户端兼容看双端实测，官方行为一致看逐项证据。缺少证据的行为明确列为未验证。服务端内部实现、官方账号互通、所有官方场馆及精确复刻未公开的匹配和段位公式均不在本轮范围。
 
-**目标**：官方服、自建服、离线回放 100% 共用同一套 XML 协议解析与对局演出管线。
+## 2. 已决定的取舍
 
-1. **精简 [platform_wire.hpp](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Client.Windows/src/platform_wire.hpp) / [platform_wire.cpp](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Client.Windows/src/platform_wire.cpp)**
-   - 移除 `PlatformFramer`、`EncodePlatformFrame`、`DecodePlatformPayload`、`EncodePlatformStructuredAction`、`kMessages`/`kCalls` 等约 700 行 JSON v2 编解码代码；
-   - 仅保留 DPAPI 会话恢复持久化（`PlatformResume`、`ValidResumeToken`、`ReadPlatformResume`、`SavePlatformResume`、`RemovePlatformResume`，可更名为 `platform_resume.hpp/cpp`）。
-2. **清理核心模块中的 `Structured*` 双轨分支**
-   - [table_event.hpp](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Client.Windows/src/table_event.hpp)：移除全部 `Structured*` 事件结构体；
-   - `network_client.cpp` / `network_protocol.cpp` / `network_protocol_lobby.cpp` / `network_protocol_wire.cpp`：自建服统一走 XML 帧收发器；移除 `--legacy-service`；自建服自动恢复改发 `<RESUME token="..."/>`；
-   - `online_game.cpp` / `online_sequencer.cpp` / `online_actions.cpp` / `settlement.cpp`：移除全部 `structured_` 路径，统一由原版 XML 事件驱动。
-3. **验证**
-   - MSVC C++17 `/W4 /WX /utf-8 /EHsc` 零警告全量编译；
-   - 更新并跑通 `platform_session_check.cpp`、`client_protocol_check.cpp`、`lobby_check.cpp`、`official_capture_check.cpp`、`variant_check.cpp` 等全部客户端单测。
+- 直接删除 TCP 四字节分帧、JSON v2、结构化对局处理和命令行兼容入口。没有双栈过渡期。标准立直恢复只走原版恢复序列及 REINIT 和未决动作，立直只走 REACH 后接同一实体的 D。保留服务端规则事件、客户端渲染队列等独立业务模型。
+- TCP 使用 XML + NUL。WebSocket 保留原生扁平 JSON 和客户端实际发送的 XML 原文。按端记录字段大小写、类型、缺省值和时序，禁止把所有 XML 原文降为心跳。统一的是业务行为。
+- 自建服务器就是独立的玩家群体。连接后进入公共大厅，在线、预约、在桌分别统计。移除自建好友房、练习面板、准备按钮、解散投票和机器人补位路径。保留原版客户端连接官方服务时使用的功能。未来扩展场馆另立项目。
+- 四川和国标保留规则、牌谱和双端协议测试能力，本轮不混入立直段位场，不新增 Web 变体 UI。服务端和 Windows 同步迁移。仅对无法无损表达的动作和状态定义 XML 扩展。
+- 自建账号独立签发和验证。复用原版可观察的认证流程，不收集官方凭据，不把显示名、gpid 或单纯通过客户端握手当作账户所有权证明。
 
----
+## 3. 实施顺序与验收
 
-### Phase 4：协议语义翻译表与文档收口
+### P0 固定证据和回归样本
 
-1. **升级 [docs/Tenhou.Server/PROTOCOL.md](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/docs/Tenhou.Server/PROTOCOL.md)**
-   - 补全**可读性翻译表**：
-     - 线格式对照（TCP XML ↔ WebSocket 扁平 JSON）；
-     - 原版对局标签与字段语义速查（`T/U/V/W`、`D/E/F/G`、`m` 16 位副露编码、`t` 提示位掩码、`sc`/`owari` 百点与相对座位、`REINIT` 河牌标记）；
-     - 平台扩展标签清单（`SESSION`、`RESUME`、`RESUMEREJECTED`、`SWITCHPANEL`、`PANEL`、`LOGOUT`、`SETNAME`、`ROOM*`、`PAUSED`、`EXITVOTE`、`VGO`/`VSTATE`/`VACT`）。
-2. **清理过时文档**
-   - 移除或归档 [docs/Tenhou.Server/PLATFORM-PROTOCOL.md](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/docs/Tenhou.Server/PLATFORM-PROTOCOL.md)；
-   - 同步更新 [docs/Tenhou.Server/ARCHITECTURE.md](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/docs/Tenhou.Server/ARCHITECTURE.md)、[docs/Tenhou.Server/WEB.md](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/docs/Tenhou.Server/WEB.md) 与 [docs/Tenhou.Client.Windows/ARCHITECTURE.md](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/docs/Tenhou.Client.Windows/ARCHITECTURE.md)。
+- [ ] 对照 Windows 的 network_protocol.cpp、network_protocol_lobby.cpp、Desktop 4K 原始 1141.js、现有 Facts 和服务端测试，建立分端消息表。每行记录来源、方向、前置状态、字段、失败响应、后续状态和覆盖测试。标记原版证据、当前实现及待证假设。
+- [ ] 分别记录游客、注册 ID、无效 ID、重复登录、普通登录、带 gpid 恢复与过期回大厅。Windows 在 HELO 带 auth 时才发 AUTH，随后请求 PXR。Web 单独核对，不能套用 Windows 顺序。补查注册、ID 发放和资料查询是否依赖游戏连接以外的入口。
+- [ ] 固定本地三麻、四麻、恢复、变体和动画基线。保存脱敏的输入与期望输出、测试命令和当前失败项。先从 match-test.cjs 拆出独立于好友房 DOM 的驱动。
 
----
+### P1 删除 Windows 旧协议及全部专属消费者
 
-## 4. 关键风险与验证红线
+- [ ] 从 network_client.cpp 删除 PlatformFramer、QueuePlatform、ReceivePlatform 和相关状态。把仍在用的本地凭据存取临时拆出，随 P3 改为新身份生命周期。删除 platform_wire.cpp/.hpp 和 CMake 引用。
+- [ ] 从 network_protocol、online_game、online_actions、online_sequencer 及其头文件逐层删除 structured 分支、TableEvent、MatchSnapshot、动作窗口、确认编码和重复动画路径，最后删除 table_event.hpp。检查测试夹具和构建脚本。
+- [ ] 删除 platform_json 字段及 --legacy-service 静默兼容。大厅视图按实际功能判断，随 P4 删除废弃分支。按内容重命名 PlatformJsonChecks 等测试，保留 Web 扁平 JSON 覆盖。
+- [ ] 验收要求为生产源码和编译清单中旧符号零引用，干净构建通过。用 XML 驱动起局、摸打、副露、立直、计时、结算、下一局、静默恢复和动画顺序。旧 v2 帧不得进入业务处理。
 
-| 风险点 | 应对方式 |
-| --- | --- |
-| **`REINIT` 格式偏差导致断线恢复错位** | 严格对照 [online_game.cpp](file:///c:/Users/qq183/Desktop/Repositories/Tenhou/Tenhou.Client.Windows/src/online_game.cpp#L220-L366) 与 `1141.js` 的 `Nb.INIT` 解析规则（副露 `m0..m3` 逆序/正序、河牌 `kawa0..kawa3` 的立直与摸切标记、三麻空位处理），并在服务端测试和 Playwright 刷新恢复测试中双向验证 |
-| **`1141.js` 多响提前断链** | 保留 `owari` 仅在多响最后一条 `AGARI` 下发的规则，并确保 `REACH step=2` 带 `ten` 字段 |
-| **四川 / 国标变体玩法受影响** | `VGO` / `VSTATE` / `VACT` 本身已是扁平 XML 语义，不改其数据结构，通过 `SichuanChecks`、`VariantChecks`、`variant_check` 回归保护 |
-| **原版细节回归主线受阻** | Phase 1–3 按阶段独立编译验证，每步均可独立提交与回滚；完成后自建服与官方服 100% 同源，反而加速后续原版演出回归 |
+### P2 数据库先于登录切换
+
+- [ ] 默认选用适合单进程部署的 SQLite。区分内部玩家主键、公开名称、登录 ID 与凭据、游客身份、会话及恢复关联。保存玩家资料、分玩法战绩、牌桌、座位、局事件、恢复检查点、终局结果和牌谱。在线连接和预约为临时状态。
+- [ ] 以 JsonStore 实际快照、事件文件和牌谱引用为准，提供离线导入、预演、备份和校验报告。核对玩家数、关联、成绩、牌谱及未完桌。旧凭据无法等价迁移时明确重新发证方式。不能恢复的活动桌须在切换前结清或保留原库等待处理。
+- [ ] 事务提交结果、战绩和牌谱索引，按对局和座位保证幂等。测试重复导入、写入中断、重启恢复、重复终局和备份还原。验证后停用 JsonStore 在线写入，保留只读迁移工具。
+
+### P3 原版登录、资料与断线恢复
+
+- [ ] 根据 P0 分端实现 HELO、必要的 AUTH、PXR、资料与大厅响应以及错误处理。使用自建数据库校验身份并绑定会话。原版未证实的步骤保留待验证项。不得用固定成功响应代替认证。
+- [ ] 按客户端实际分支处理 gpid、有局恢复、无局返厅、REJOIN 和重新预约。恢复牌河、副露、宝牌、点棒、立直及当前动作权。校验玩家与座位归属，拒绝跨账号恢复和重复操作。
+- [ ] 两端切换后删除 TENHOU-PLATFORM、CAPS、SESSION、RESUME、resume_token 和专属缓存。仅替换自建路径，避免影响官方连接。测试游客隔离、同名不同 ID、错误凭据、重复登录、重启和失效恢复。日志与夹具不含真实凭据。
+
+### P4 统一 L0000 和 Desktop 4K 入口
+
+> 每种桌型维护独立的 FIFO 预约队列。每当预约状态发生变化时，服务器立即尝试从队首提取满足该桌型人数要求的有效玩家。人数足够则创建牌桌，并连续匹配直至剩余人数不足或服务器容量耗尽。已入桌玩家的其他预约同步失效。人数不足时无限期等待，不设置凑桌倒计时，不使用机器人补位。
+
+完整触发矩阵、跨队列选择和故障用例见 [FIFO.md](docs/regression/FIFO.md)。纯时间流逝不能改变有效票。容量释放后不等下一次请求。
+
+- [ ] 以 Platform.OriginLobby.cs 的 MatchmakeOrigin 为唯一段位匹配入口。检查 OriginVisitors、桌型映射、资格与预约清理。按原版 JOIN.t 的大厅号和桌型预约，禁止把桌型当平台队列 ID。复用原版取消、人数更新和返厅消息。
+- [ ] 删除 Platform.Tables.cs 中旧公共队列单真人开桌和好友房分组路径，移除相应命令、计时器、目录及自建 UI。非 L0000 请求明确拒绝，不静默改投。多项预约按原版约束处理，入桌原子撤销其余预约。
+- [ ] 移除 lan.js 中伪造 HELO、JOIN 改写、practice、好友房 DOM、暂停解散、消息白名单及刷新返厅。检查 ResourceHost 注入，尽量只配置同源游戏和资源地址。保留 /ws 资源流。覆盖原文 Z、PXR、BYE 和扁平 JSON。
+- [ ] 验收用 8 名在线玩家，其中 4 人预约四麻、3 人预约三麻、1 人旁观大厅。恰好开两桌，未预约者留厅。测试人数不足、不同桌型、并发取消、断线、重复预约、跨端同桌和终局返厅。任何人不能同时占两桌。
+
+### P5 四川、国标协议按动作收敛
+
+- [ ] 对照 MatchPresentation.cs、variant_state.cpp、规则引擎和现有测试，逐项列出发牌、摸打、副露、和牌、流局、结算、恢复和合法动作。能沿用原版标签、字段、牌编码与座位语义的直接复用。
+- [ ] 对定缺、补花、血战继续、特殊计分等差异先写双向样例。检查花牌实体范围、多次和牌与中途退出对原版字段的限制。仅为缺失语义增加明确的扁平标签或属性，禁止把新事件藏进大字符串。
+- [ ] 逐项替换 VGO、VSTATE、VACT 的通用职责，移除全量状态驱动的普通动作路径。必要的恢复扩展单列字段和可见性规则。验证服务端投影、Windows 解析、动作回传、隐藏手牌、断线恢复和完整终局。独立牌谱存储格式不作为网络协议残留。
+
+### P6 发布验收
+
+- [ ] 干净构建服务端和 Windows，运行协议、规则、数据库、动画与 Web 测试。双端分别完成三麻和四麻东风、半庄，补混合客户端整局。覆盖两步立直间掉线、鸣牌窗口、抢杠、多响、拔北和结算重启。
+- [ ] 至少一次通过真实 UI 登录、预约、出牌、重连和返厅，不使用测试注入或加速。另查原版资源哈希、连接目标和无外部请求。自动化与人工结果分开记录。
+- [ ] 更新 PROTOCOL.md、架构、启动、迁移及测试文档。逐项记录证据、命令、结果和未验证差异。回滚使用旧版本与配套数据备份，不恢复双协议运行。
+
+## 4. 交付边界
+
+P0 后立即做 P1。P2 与大厅测试准备可以独立推进。P3 和 P4 是同一次发布的两个步骤，登录与大厅联通前不发布中间版本。P5 可在 P1 后独立开发，完整回归以 P6 验收为准。缺少官方证据时先交付已验证的本地兼容范围，明确保留差异清单。
