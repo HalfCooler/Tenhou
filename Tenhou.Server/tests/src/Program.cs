@@ -200,7 +200,8 @@ internal static partial class Program
                 await client.Send("<SETROOM rid=\"3\" revision=\"1\" rule=\"riichi\" length=\"single\"/>");
                 Check((await client.Until("REJECT")).Get("code") == "REVISION_CONFLICT", "Stale room edit accepted"); await client.Until("ROOM");
                 await client.Send($"<JOIN t=\"{room},0\" revision=\"2\"/>"); await client.Until("GO");
-                await client.Send("<GOK/>"); await client.Until("INIT"); await client.Until("CLOCK");
+                await client.Send("<GOK/>"); await client.Until("TAIKYOKU"); await client.Send("<NEXTREADY/>");
+                await client.Until("INIT"); await client.Until("CLOCK");
                 Check(File.ReadAllText(Path.Combine(directory, "state.json")).Contains("\"wall\"", StringComparison.Ordinal), "Wall not persisted as JSON");
             }
             // Let the disconnect event pause the table before the orderly shutdown.
@@ -217,10 +218,10 @@ internal static partial class Program
             Task host = new TcpHost(settings, platform).RunAsync(stop.Token);
             await using (Client client = new())
             {
-                await client.Connect(port); await client.Login(token); await client.Until("RESTORED");
+                await client.Connect(port); await client.Login(token); await client.Until("REINIT");
                 WireMessage go = client.Seen.Last(m => m.Tag == "GO");
                 await client.Send(Wire.Encode("EXIT", ("table", go.Get("table")))); await client.Until("TABLEEND");
-                await client.Until("CS"); Check(client.Seen.Any(m => m.Tag == "INIT"), "Recovered hand missing");
+                await client.Until("CS"); Check(client.Seen.Any(m => m.Tag == "REINIT"), "Recovered hand missing");
             }
             await stop.CancelAsync(); await host;
         }
@@ -343,7 +344,7 @@ internal static partial class Program
             else throw new ArgumentException("Unknown test option");
         }
         try { VariantChecks.Scoring(); VariantChecks.Games(); Rules(oracle); await Integration(nativeClient);
-            await OriginLobbyChecks(nativeClient); await PlatformJsonChecks(); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
+            await OriginLobbyChecks(nativeClient); await PlatformProtocolChecks(); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
     }
 }

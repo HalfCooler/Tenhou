@@ -4,7 +4,7 @@
 
 ## 一、当前状态与开发重心
 
-- **已完成**：核心层与呈现层解耦（`tenhou_presenter` + 4 个纯 C++ ViewModel + `SettingsSchema`）、原生 x64 与 UTF-8、独立网络 I/O 线程、`miniaudio`（WASAPI）音频、4 档原生 3D 牌面与阴影包、牌桌 Direct2D 1.1 + D3D11 渲染热路径优化、6 个壳层/覆盖层视图迁入 Direct2D + DirectWrite、官方连接分支回归原版协议、第三方自建连接切换至结构化 JSON v2（详见 [PLATFORM-PROTOCOL.md](../Tenhou.Server/PLATFORM-PROTOCOL.md)，其长期收益与维护成本待后续评估）。
+- **已完成**：核心层与呈现层解耦（`tenhou_presenter` + 4 个纯 C++ ViewModel + `SettingsSchema`）、原生 x64 与 UTF-8、独立网络 I/O 线程、`miniaudio`（WASAPI）音频、4 档原生 3D 牌面与阴影包、牌桌 Direct2D 1.1 + D3D11 渲染热路径优化、6 个壳层/覆盖层视图迁入 Direct2D + DirectWrite、官方连接与第三方自建连接共用原版 XML 对局语义（详见 [PROTOCOL.md](../Tenhou.Server/PROTOCOL.md)）。
 - **暂缓**：跨平台 UI 壳层与 FreeType/HarfBuzz 替换（原 Phase D.3）近期不做。
 - **当前首要任务**：**回归原版演出细节**。在官方实盘测试与 D2D 迁移后，牌桌与演出细节已明显偏离原版，下一步以离线双端同步回放与自动化像素差分定位并逐项回补。
 

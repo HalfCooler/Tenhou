@@ -1,48 +1,20 @@
-// Adapter for the 1141 game socket only. The original resource socket stays on /ws.
+// LAN lobby and session bridge for the 1141 game socket. Match frames pass through unchanged.
 (() => {
   'use strict';
-  const commands = {
-    discard: 'DiscardTile',
-    riichi: 'DeclareRiichi',
-    tsumo: 'ClaimTsumo',
-    ron: 'ClaimRon',
-    nuki: 'ExtractNorth',
-    skip: 'PassCall',
-    draw: 'AbortForNineTerminals',
-    pon: 'CallPon',
-    chi: 'CallChi',
-    open_kan: 'DeclareOpenKan',
-    closed_kan: 'DeclareConcealedKan',
-    added_kan: 'DeclareAddedKan',
-  };
-  const calls = [
-    'skip',
-    'pon',
-    'open_kan',
-    'chi',
-    'closed_kan',
-    'added_kan',
-    'ron',
-    'tsumo',
-    null,
-    'draw',
-    'nuki',
-  ];
+
+  const xmlEscape = (value) =>
+    String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
   class DesktopLan extends EventTarget {
     constructor() {
       super();
       this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/4/game');
       this.ws.onopen = () => this.dispatchEvent(new Event('open'));
-      this.ws.onmessage = (e) => {
-        const { type, data } = JSON.parse(e.data);
-        this.receive(type, data);
-      };
+      this.ws.onmessage = (e) => this.receive(JSON.parse(e.data));
       this.ws.onclose = () => {
         clearInterval(this.poll);
         if (!this.closed && this.match && !this.ended) {
           sessionStorage.lanResume = '1';
-          // During a hotspot dropout navigating immediately would replace the page with a network error.
           if (this.menu) this.menu.textContent = '正在重连…';
           const retry = async () => {
             if (this.closed) return;
@@ -59,19 +31,18 @@
         } else if (!this.closed) this.dispatchEvent(new Event('close'));
       };
       this.poll = setInterval(() => {
-        if (this.room && !this.match) this.post('ReadRoom');
+        if (this.room && !this.match) this.post('ROOMREAD');
       }, 2000);
     }
     get readyState() {
       return this.ws.readyState;
     }
-    post(type, data = {}) {
-      if (this.paused && data.window_id) {
-        // The platform freezes its action clock until all seats are back.
-        this.pending = { type, data };
+    post(tag, data = {}) {
+      if (this.paused && (tag === 'D' || tag === 'N' || tag === 'REACH')) {
+        this.pending = { tag, data };
         return;
       }
-      if (this.readyState === 1) this.ws.send(JSON.stringify({ version: 2, type, data }));
+      if (this.readyState === 1) this.ws.send(JSON.stringify({ tag, ...data }));
     }
     emit(frame) {
       this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
@@ -81,245 +52,139 @@
       this.panel?.remove();
       this.menu?.remove();
       if (this.ended) delete sessionStorage.lanResume;
-      if (this.ended) this.post('AcknowledgeMatchResult', { match_id: this.match });
+      if (this.ended) this.post('BYE');
       this.ws.close();
     }
     send(text) {
       if (text.startsWith('<')) {
-        this.post('Heartbeat');
+        this.post('Z');
         return;
       }
       const f = JSON.parse(text);
-      switch (f.tag) {
-        case 'HELO':
-          this.post(
-            sessionStorage.lanToken ? 'ResumeSession' : 'LoginAsGuest',
-            sessionStorage.lanToken ? { resume_token: sessionStorage.lanToken } : {},
-          );
-          break;
-        case 'GOK':
-          if (!this.resuming) this.post('AcknowledgeMatchAssignment', { match_id: this.match });
-          break;
-        case 'NEXTREADY':
-          if (this.resuming && this.stage === 'play') break;
-          this.post(this.intro ? 'AcknowledgeMatchIntro' : 'RequestNextRound', { match_id: this.match });
-          this.intro = false;
-          break;
-        case 'JOIN':
-          if (f.t) {
-            const flags = Number(f.t.split(',')[1]);
-            this.practice(flags & 16 ? 3 : 4, flags & 8 ? 'south' : 'east');
-          }
-          break;
-        case 'REACH':
-          if (this.window?.actions.some((a) => a.kind === 'riichi')) {
-            this.reach = true;
-            this.emit({ tag: 'REACH', who: 0, step: 1 });
-          }
-          break;
-        case 'D':
-          this.act(this.reach ? 'riichi' : 'discard', f);
-          break;
-        case 'N':
-          this.act(calls[f.type || 0], f);
-          break;
-        case 'ECHO':
-          this.emit({ tag: 'ECHO' });
-          break;
-      }
-    }
-    act(kind, f) {
-      const w = this.window;
-      if (!w) return;
-      const action = w.actions.find(
-        (a) =>
-          a.kind === kind &&
-          (f.p == null || a.tile_ids.includes(+f.p)) &&
-          (f.hai == null || a.tile_ids.includes(+f.hai)) &&
-          (f.hai0 == null || (a.tile_ids.includes(+f.hai0) && a.tile_ids.includes(+f.hai1))),
-      );
-      // The client cannot undo a locally animated discard. Recover the server view.
-      if (!action) {
-        location.reload();
+      if (f.tag === 'HELO') {
+        if (sessionStorage.lanToken) this.post('RESUME', { token: sessionStorage.lanToken, presentation: '0' });
+        else {
+          this.post('HELO', { name: 'NoName', sx: 'M' });
+        }
         return;
       }
-      const data = { match_id: this.match, window_id: w.window_id },
-        tiles = action.tile_ids;
-      if (['discard', 'riichi', 'added_kan', 'nuki'].includes(kind)) data.tile_id = tiles[0];
-      if (kind === 'pon' || kind === 'chi') data.hand_tile_ids = tiles;
-      if (kind === 'closed_kan') data.tile_ids = tiles;
-      this.window = null;
-      if (kind === 'discard' || kind === 'riichi') this.localDiscard = data.tile_id;
-      this.post(commands[kind], data);
+      if (f.tag === 'JOIN' && f.t) {
+        const flags = Number(String(f.t).split(',')[1]);
+        this.practice(flags & 16 ? 3 : 4, flags & 8 ? 'south' : 'east');
+        return;
+      }
+      const payload = Object.fromEntries(Object.entries(f).filter(([key]) => key !== 'tag'));
+      this.post(f.tag, payload);
     }
     practice(n, length) {
       if (this.room) return;
-      this.post('StartPractice', { queue_id: String((n === 3 ? 103 : 101) + (length === 'south' ? 1 : 0)) });
+      this.post('JOIN', { t: '0,' + String((n === 3 ? 103 : 101) + (length === 'south' ? 1 : 0)) });
     }
-    assign(a) {
-      this.assigned = a;
-      this.match = a.match_id;
-      this.panel?.remove();
-      sessionStorage.lanResume = '1';
-      const rule = Array(45).fill(0);
-      const base = a.local_time_ms === 8000 ? 3 : a.local_time_ms >= 60000 ? a.local_time_ms / 1000 : 5;
-      for (const i of [36, 39, 42]) {
-        rule[i] = base;
-        rule[i + 1] = a.local_time_ms / 1000 - base;
+    receive(frame) {
+      const tag = frame.tag;
+      if (tag === 'RESUMEREJECTED') {
+        if (frame.reason !== 'SessionInUse') {
+          delete sessionStorage.lanToken;
+          delete sessionStorage.lanResume;
+        }
+        setTimeout(() => location.reload(), 1000);
+        return;
       }
-      if (a.exit_allowed) {
-        const menu = (this.menu = document.createElement('button'));
-        menu.textContent = '解散';
-        menu.id = 'lan-exit';
-        menu.style.cssText =
-          'position:fixed;left:0;top:0;z-index:99998;font:13px system-ui;padding:6px;color:white;background:#0009;border:1px solid #888;pointer-events:auto';
-        menu.onclick = () => {
-          if (confirm('确定申请结束这场对局？')) this.post('RequestMatchExit', { table: this.match });
-        };
-        document.body.append(menu);
+      if (tag === 'SESSION') {
+        sessionStorage.lanToken = frame.resume_token;
+        this.cursor = +frame.rid;
+        this.seated = frame.seated === '1';
+        this.emit({
+          tag: 'HELO',
+          uname: encodeURIComponent(sessionStorage.lanName || 'NoName'),
+          expire: '0',
+          expiredays: '0',
+        });
+        if (!this.seated) this.post('SWITCHPANEL', { panel: 'practice' });
+        return;
       }
-      this.emit({ tag: 'GO', type: a.display_flags, lobby: this.room?.room || 0, csrule: rule.join(',') });
-    }
-    players(list) {
-      const order = [0, 1, 2, 3].map((i) => list[(i + this.assigned.viewer_seat) % 4]);
-      const frame = {
-        tag: 'UN',
-        dan: order.map((p) => p.rank).join(','),
-        rate: order.map((p) => p.rating).join(','),
-        sx: order.map((p) => p.gender).join(','),
-      };
-      order.forEach((p, i) => (frame['n' + i] = p.present ? encodeURIComponent(p.name) : ''));
-      this.emit(frame);
-    }
-    restore(d) {
-      if (this.match) {
+      if (tag === 'HELO') {
+        this.post('CAPS', { version: '1', sx: 'M', presentation: '0' });
+        return;
+      }
+      if (tag === 'PANEL' || tag === 'CATALOGBEGIN' || tag === 'RULE' || tag === 'RULEFIELD' ||
+          tag === 'RULECHOICE' || tag === 'QUEUEDEF' || tag === 'CATALOGEND' || tag === 'PROFILE' ||
+          tag === 'CS' || tag === 'ACCEPT' || tag === 'READYACK' || tag === 'CLOCK' || tag === 'Z') {
+        if (tag === 'CS' && !this.seated && !this.ended && !this.match) this.lobby();
+        return;
+      }
+      if (tag === 'ROOM') {
+        this.room = frame;
+        if (this.ui) {
+          this.ui.querySelector('#setup').hidden = true;
+          this.ui.querySelector('#room').hidden = false;
+          this.ui.querySelector('#number').textContent = frame.room;
+          this.ui.querySelector('#status').textContent =
+            (frame.match_type === 'standard3' ? '三麻' : '四麻') +
+            ' · ' +
+            (frame.length === 'east' ? '东风' : '半庄') +
+            '　入座 ' +
+            frame.members +
+            '　准备 ' +
+            frame.ready;
+          this.ui.querySelector('#ready').textContent = frame.queued === '1' ? '取消准备' : '准备';
+          this.ui.querySelector('#leave').disabled = frame.queued === '1';
+        }
+        return;
+      }
+      if (tag === 'REJECT' || tag === 'QUEUEREJECT' || tag === 'ERR') {
+        alert(frame.text || frame.code);
+        return;
+      }
+      if (tag === 'GO') {
+        this.match = frame.table;
+        this.panel?.remove();
+        sessionStorage.lanResume = '1';
+        if (frame.exit === '1') {
+          const menu = (this.menu = document.createElement('button'));
+          menu.textContent = '解散';
+          menu.id = 'lan-exit';
+          menu.style.cssText =
+            'position:fixed;left:0;top:0;z-index:99998;font:13px system-ui;padding:6px;color:white;background:#0009;border:1px solid #888;pointer-events:auto';
+          menu.onclick = () => {
+            if (confirm('确定申请结束这场对局？')) this.post('EXIT', { table: this.match });
+          };
+          document.body.append(menu);
+        }
+        this.emit(frame);
+        return;
+      }
+      if (tag === 'PAUSED') {
+        this.paused = frame.show === '1';
+        if (!this.paused && this.pending) {
+          const pending = this.pending;
+          this.pending = null;
+          this.post(pending.tag, pending.data);
+        }
+        if (this.menu) this.menu.textContent = this.paused ? '等待重连 · 解散' : '解散';
+        return;
+      }
+      if (tag === 'TABLEEND') {
+        delete sessionStorage.lanResume;
         location.reload();
         return;
       }
-      this.stage = d.stage;
-      this.resuming = d.stage !== 'gok';
-      this.assign(d.assigned);
-      if (!this.resuming) return;
-      this.players(d.players);
-      this.intro = d.stage === 'intro';
-      this.emit({
-        tag: this.intro ? 'TAIKYOKU' : 'SAIKAI',
-        oya: d.frames.length ? +d.frames[0].oya : (4 - this.assigned.viewer_seat) % 4,
-      });
-      if (!d.frames.length) return;
-      // Fold the finished turns, then replay the last draw and pending calls through Nb.
-      this.emit(DesktopLan.fold(d.frames.slice(0, d.cut)));
-      this.window = d.window;
-      const tail = d.frames.slice(d.cut);
-      for (const [i, frame] of tail.entries()) {
-        if (i !== tail.length - 1 || !d.window) delete frame.t;
+      if (tag === 'EXITVOTE') {
+        if (frame.show === '1' && frame.choice === '-1') {
+          const yes = confirm('是否同意解散本桌？');
+          this.post('EXITVOTE', { table: this.match, id: frame.id, yes: yes ? '1' : '0' });
+        }
+        return;
+      }
+      if (tag === 'AGARI' || tag === 'RYUUKYOKU') {
         if (frame.owari) this.ended = true;
-        if (frame.tag !== 'PROF') DesktopLan.replay(frame);
       }
-    }
-    receive(type, d) {
-      switch (type) {
-        case 'SessionResumeRejected':
-          if (d.reason !== 'SessionInUse') {
-            delete sessionStorage.lanToken;
-            delete sessionStorage.lanResume;
-          }
-          setTimeout(() => location.reload(), 1000);
-          break;
-        case 'SessionEstablished':
-          sessionStorage.lanToken = d.resume_token;
-          this.cursor = +d.request_cursor;
-          this.seated = d.seated === '1';
-          this.emit({
-            tag: 'HELO',
-            uname: encodeURIComponent(sessionStorage.lanName || 'NoName'),
-            expire: '0',
-            expiredays: '0',
-          });
-          if (!this.seated && d.panel === 'ranked') this.post('SwitchLobbyPanel', { panel: 'practice' });
-          break;
-        case 'PracticeLobbySnapshot':
-          if (!this.seated && !this.ended) this.lobby();
-          break;
-        case 'FriendRoomSnapshot':
-          this.room = d;
-          if (this.ui) {
-            this.ui.querySelector('#setup').hidden = true;
-            this.ui.querySelector('#room').hidden = false;
-            this.ui.querySelector('#number').textContent = d.room;
-            this.ui.querySelector('#status').textContent =
-              (d.match_type === 'standard3' ? '三麻' : '四麻') +
-              ' · ' +
-              (d.length === 'east' ? '东风' : '半庄') +
-              '　入座 ' +
-              d.members +
-              '　准备 ' +
-              d.ready;
-            this.ui.querySelector('#ready').textContent = d.queued === '1' ? '取消准备' : '准备';
-            this.ui.querySelector('#leave').disabled = d.queued === '1';
-          }
-          break;
-        case 'RoomRequestRejected':
-        case 'QueueJoinRejected':
-        case 'RequestError':
-          alert(d.text || d.code);
-          break;
-        case 'DesktopRestore':
-          this.restore(d);
-          break;
-        case 'MatchPaused':
-          this.paused = d.paused;
-          if (!this.paused && this.pending) {
-            const { type, data } = this.pending;
-            this.pending = null;
-            this.post(type, data);
-          }
-          if (this.menu) this.menu.textContent = d.paused ? '等待重连 · 解散' : '解散';
-          break;
-        case 'MatchExited':
-          delete sessionStorage.lanResume;
-          location.reload();
-          break;
-        case 'ExitVote':
-          if (d.show === '1' && d.choice === '-1') {
-            const yes = confirm('是否同意解散本桌？');
-            this.post('ExitVote', { table: this.match, id: d.id, yes: yes ? '1' : '0' });
-          }
-          break;
-        case 'MatchAssigned':
-          this.assign(d);
-          break;
-        case 'MatchPlayers':
-          this.players(d.players);
-          break;
-        case 'MatchIntroStarted':
-          this.intro = true;
-          this.emit({ tag: 'TAIKYOKU', oya: (d.dealer - this.assigned.viewer_seat + 4) % 4 });
-          break;
-        case 'ActionWindowOpened':
-          if (this.match === d.match_id) this.window = d;
-          break;
-        case 'DesktopEvent':
-          if (d.tag === 'REACH' && +d.who === 0 && +d.step === 1 && this.reach) {
-            this.reach = false;
-            return;
-          }
-          if (d.tag === 'INIT') {
-            this.stage = 'play';
-            this.reach = false;
-            this.window = null;
-          }
-          if (d.tag === 'AGARI' || d.tag === 'RYUUKYOKU') this.stage = 'next';
-          if (/^[Dd]\d/.test(d.tag)) {
-            if (this.localDiscard === Number(d.tag.slice(1))) this.localDiscard = null;
-            else DesktopLan.replay(d);
-            return;
-          }
-          if (d.tag === 'PROF') return;
-          if (d.owari) this.ended = true;
-          this.emit(d);
-          break;
-      }
+      if (tag === 'PROF') return;
+      if (
+        /^(GO|UN|TAIKYOKU|SAIKAI|INIT|REINIT|REACH|DORA|AGARI|RYUUKYOKU|N|BYE)$/.test(tag) ||
+        /^[TUVWDEFGtuvwdefg]\d*$/.test(tag)
+      )
+        this.emit(frame);
     }
     lobby() {
       this.room = null;
@@ -352,17 +217,17 @@
           return false;
         }
         sessionStorage.lanName = name;
-        this.post('SetGuestName', { name: sessionStorage.lanName || 'NoName' });
+        this.post('SETNAME', { name: sessionStorage.lanName || 'NoName' });
         return true;
       };
-      const request = (type, data = {}) => this.post(type, { ...data, rid: String(++this.cursor) });
+      const request = (tag, data = {}) => this.post(tag, { ...data, rid: String(++this.cursor) });
       $('practice').onclick = () => {
         if (!identify()) return;
         this.practice(+$('count').value, $('length').value);
       };
       $('create').onclick = () => {
         if (!identify()) return;
-        request('CreateFriendRoom', {
+        request('ROOMCREATE', {
           rule: 'riichi',
           match_type: 'standard' + $('count').value,
           length: $('length').value,
@@ -372,13 +237,13 @@
       ui.querySelector('form').onsubmit = (e) => {
         e.preventDefault();
         if (!identify()) return;
-        request('JoinFriendRoom', { room: $('code').value });
+        request('ROOMJOIN', { room: $('code').value });
       };
-      $('leave').onclick = () => request('LeaveFriendRoom');
+      $('leave').onclick = () => request('ROOMLEAVE');
       $('ready').onclick = () => {
-        if (this.room.queued === '1') this.post('CancelQueue');
-        else this.post('JoinFriendRoomQueue', { room_number: this.room.room, revision: this.room.revision });
-        this.post('ReadRoom');
+        if (this.room.queued === '1') this.post('JOIN');
+        else this.post('JOIN', { t: this.room.room + ',0', revision: this.room.revision });
+        this.post('ROOMREAD');
       };
       document.body.append(el);
     }

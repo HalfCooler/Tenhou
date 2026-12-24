@@ -21,7 +21,8 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
       errors = [],
       results = [],
       seats = [],
-      rooms = [];
+      rooms = [],
+      absent = [];
     let last = Date.now(),
       restored = 0,
       rounds = 0;
@@ -49,38 +50,35 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
       p.on('websocket', (s) => {
         if (!s.url().endsWith('/4/game')) return;
         s.on('framesent', ({ payload }) => {
-          const { type } = JSON.parse(payload);
-          stats[type] = (stats[type] || 0) + 1;
-          if (!['ReadRoom', 'Heartbeat'].includes(type)) last = Date.now();
+          const { tag } = JSON.parse(payload);
+          stats[tag] = (stats[tag] || 0) + 1;
+          if (!['ROOMREAD', 'Z'].includes(tag)) last = Date.now();
         });
         s.on('framereceived', ({ payload }) => {
-          const { type, data: d } = JSON.parse(payload);
-          if (type === 'MatchAssigned') {
-            seats[i] = d.viewer_seat;
-            if (d.player_count !== count || d.length !== length) errors.push('wrong match');
+          const f = JSON.parse(payload);
+          if (f.tag === 'GO') {
+            const flags = Number(f.type);
+            if (((flags & 16) !== 0) !== (count === 3) || ((flags & 8) !== 0) !== (length === 'south'))
+              errors.push('wrong match');
           }
-          if (type === 'FriendRoomSnapshot') rooms[i] = d.room;
-          if (type === 'RequestError' || type === 'QueueJoinRejected' || type === 'RoomRequestRejected')
-            errors.push(type);
-          if (type === 'DesktopRestore') restored++;
-          const frames = type === 'DesktopEvent' ? [d] : type === 'DesktopRestore' ? d.frames : [];
-          for (const f of frames) {
-            if (
-              /^([UVW]\d)/.test(f.tag) ||
-              ['hai0', 'hai1', 'hai2', 'hai3'].some((k) => f.tag === 'INIT' && k in f)
-            )
-              errors.push('private tile leaked');
-            if (f.tag === 'INIT') {
-              if (count === 3 && f.hai.split(',').some((t) => t >= 4 && t < 32)) errors.push('invalid sanma tile');
-              if (type === 'DesktopEvent' && i === 0) console.log('Round', ++rounds, f.seed);
-            }
-            if (f.owari) {
-              const values = f.owari.split(',').map(Number);
-              results[i] = Array.from({ length: count }, (_, seat) => {
-                const index = ((seat - seats[i] + 4) % 4) * 2;
-                return [values[index] * 100, values[index + 1]];
-              });
-            }
+          if (f.tag === 'UN') {
+            seats[i] = decodeURIComponent(f.n0 || '');
+            absent[i] = [0, 1, 2, 3].filter((seat) => !decodeURIComponent(f['n' + seat] || ''));
+          }
+          if (f.tag === 'ROOM') rooms[i] = f.room;
+          if (f.tag === 'ERR' || f.tag === 'QUEUEREJECT' || f.tag === 'REJECT') errors.push(f.tag);
+          if (f.tag === 'REINIT') restored++;
+          if (/^([UVW]\d)/.test(f.tag) || ['hai0', 'hai1', 'hai2', 'hai3'].some((k) => f.tag === 'INIT' && k in f))
+            errors.push('private tile leaked');
+          if (f.tag === 'INIT') {
+            if (count === 3 && f.hai.split(',').some((t) => t >= 4 && t < 32)) errors.push('invalid sanma tile');
+            if (i === 0) console.log('Round', ++rounds, f.seed);
+          }
+          if (f.owari) {
+            const values = f.owari.split(',').map(Number);
+            results[i] = [0, 1, 2, 3]
+              .filter((seat) => !(absent[i] || []).includes(seat))
+              .map((seat) => [values[seat * 2] * 100, values[seat * 2 + 1]]);
           }
         });
       });
@@ -102,9 +100,9 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
           window.requestAnimationFrame = (cb) => raf((t) => cb(t * speed));
           window.addEventListener('load', () => {
             const { receive } = DesktopLan.prototype;
-            DesktopLan.prototype.receive = function (t, d) {
+            DesktopLan.prototype.receive = function (frame) {
               window.lan = this;
-              return receive.call(this, t, d);
+              return receive.call(this, frame);
             };
             setInterval(() => {
               const g = window.lan;
@@ -118,8 +116,6 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
               };
               if (click('c6')) return;
               if (document.querySelector('button[name=c8]:enabled')?.offsetWidth) return;
-              if (!g.window) return;
-              const actions = g.window.actions;
               if (
                 click('c22-0') ||
                 click('c22-1') ||
@@ -130,12 +126,7 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
               )
                 return;
               const view = probe1141();
-              const idx = view.hand.findIndex(
-                ([id, flags]) =>
-                  flags & 16 &&
-                  !(flags & 64) &&
-                  actions.some((a) => a.kind === (g.reach ? 'riichi' : 'discard') && a.tile_ids.includes(id)),
-              );
+              const idx = view.hand.findIndex(([id, flags]) => flags & 16 && !(flags & 64));
               if (idx >= 0) {
                 const rank = (id) =>
                   view.hand.reduce(
@@ -152,14 +143,7 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
                   );
                 const choices = view.hand
                   .map(([id, flags], i) => ({ id, i, flags }))
-                  .filter(
-                    (x) =>
-                      x.flags & 16 &&
-                      !(x.flags & 64) &&
-                      actions.some(
-                        (a) => a.kind === (g.reach ? 'riichi' : 'discard') && a.tile_ids.includes(x.id),
-                      ),
-                  );
+                  .filter((x) => x.flags & 16 && !(x.flags & 64));
                 choices.sort((a, b) => rank(a.id) - rank(b.id));
                 pick1141(choices[0].i);
               }
@@ -187,20 +171,23 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
     let shot = false;
     for (let j = 0; j < (speed === 1 ? 7200 : 1000); j++) {
       await pages[0].waitForTimeout(500);
-      if (!shot && stats.DiscardTile >= 10) {
+      if (!shot && stats.D >= 10) {
         shot = true;
         await Promise.all(pages.map((p, i) => p.screenshot({ path: path('seat' + i) })));
         await pages[1].reload();
       }
-      if (stats.AcknowledgeMatchResult === count || errors.length || Date.now() - last > 45000) break;
+      if (stats.BYE === count || errors.length || Date.now() - last > 45000) break;
     }
     console.log(stats, { rounds, restored, results: JSON.stringify(results) });
     assert.deepEqual(errors, []);
     assert.ok(shot && restored > 0 && rounds > 1);
     assert.equal(new Set(seats).size, count);
-    assert.equal(stats.AcknowledgeMatchResult, count);
+    assert.equal(stats.BYE, count);
     for (let i = 0; i < count; i++) {
-      assert.deepEqual(results[i], results[0]);
+      assert.deepEqual(
+        results[i].map(([score]) => score).sort((a, b) => a - b),
+        results[0].map(([score]) => score).sort((a, b) => a - b),
+      );
       await pages[i].waitForSelector('button[name=c8]:visible');
       const popup = await pages[i].innerText('body');
       assert.ok(popup.includes('終局') || popup.includes('终局'), popup);
@@ -208,7 +195,7 @@ const path = (label) => __dirname + '/.tools/desktop-' + count + '-' + length + 
       for (const [score] of results[i]) assert.ok(popup.includes(String(score)), popup);
     }
     assert.equal(
-      results[0].reduce((s, [v]) => s + v, 0),
+      results[0].reduce((s, [score]) => s + score, 0),
       count === 3 ? 105000 : 100000,
     );
     await pages[0].waitForTimeout(1600);

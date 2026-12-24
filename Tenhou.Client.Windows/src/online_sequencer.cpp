@@ -401,7 +401,7 @@ namespace tenhou {
         OnlineSequencerEffects fx;
         opening_.ResumeClock(ctx.anim_ms);
         if (start_barrier_) {
-            if (Snapshot(live).official || Snapshot(live).structured_riichi) start_barrier_ = false;
+            if (Snapshot(live).official || Snapshot(live).native_service) start_barrier_ = false;
             fx.confirm_match_start = true;
         } else if (start_sound_pending_) {
             start_sound_pending_ = false;
@@ -1046,7 +1046,7 @@ namespace tenhou {
             start_barrier_ = false;
             start_sound_pending_ = false;
         }
-        if (snapshot.official && message.tag == "TAIKYOKU" && match_intro_pending_ && !snapshot.recovering) {
+        if ((snapshot.official || snapshot.native_service) && message.tag == "TAIKYOKU" && match_intro_pending_ && !snapshot.recovering) {
             match_intro_pending_ = false;
             if (original_display_ && ctx.window_visible) {
                 auto state = OnlineTableState(snapshot.game);

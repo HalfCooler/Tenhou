@@ -333,7 +333,7 @@ namespace tenhou {
     }
 
     void OfflineLobbyView::SetServiceSnapshot(const LobbySnapshot &snapshot) {
-        platform_json_ = snapshot.platform_json;
+        platform_json_ = snapshot.native_service && !snapshot.official;
         if (certificate_receipt_ != snapshot.certification_receipt) {
             SetCertificationVisible(false);
             certificate_receipt_ = snapshot.certification_receipt;

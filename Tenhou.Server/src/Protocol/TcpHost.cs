@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -27,7 +26,7 @@ public sealed class Peer
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly TcpClient? client;
     private readonly WebSocket? socket;
-    public Peer(long id, WebSocket socket) { Id = id; this.socket = socket; Modern = true; }
+    public Peer(long id, WebSocket socket) { Id = id; this.socket = socket; }
     private readonly Channel<byte[]> output = Channel.CreateBounded<byte[]>(512);
     private int queuedBytes;
     public long Id { get; }
@@ -36,20 +35,13 @@ public sealed class Peer
     public bool Hello { get; set; }
     public bool Presentation { get; set; }
     public bool Browser => socket is not null;
-    public bool Modern { get; private set; }
     public Peer(long id, TcpClient client) { Id = id; this.client = client; client.NoDelay = true; }
-    public void Send(string text)
+    public void Send(string text) => Send(Wire.Parse(text));
+    public void Send(WireMessage message)
     {
-        if (Modern) { SendJson(PlatformWire.FromEvent(text)); return; }
-        Enqueue(Utf8.GetBytes(text + '\0'));
-    }
-    public void SendJson(string text)
-    {
-        int length = Utf8.GetByteCount(text);
-        if (length is < 1 or > Wire.MaximumFrameBytes) { Abort(); return; }
-        byte[] bytes = new byte[length + sizeof(int)];
-        BinaryPrimitives.WriteInt32BigEndian(bytes, length);
-        Utf8.GetBytes(text.AsSpan(), bytes.AsSpan(sizeof(int)));
+        string payload = Browser ? Wire.EncodeFlatJson(message) : Wire.Encode(message) + '\0';
+        byte[] bytes = Utf8.GetBytes(payload);
+        if (bytes.Length is < 1 or > Wire.MaximumFrameBytes + 1) { Abort(); return; }
         Enqueue(bytes);
     }
     private void Enqueue(byte[] bytes)
@@ -68,9 +60,6 @@ public sealed class Peer
             await input.WriteAsync(new ClientJoined(this), lifetime.Token);
             if (socket is not null) { await ReadSocketAsync(socket, input, lifetime.Token); return; }
             using MemoryStream frame = new(); byte[] buffer = new byte[8192];
-            byte[] lengthBytes = new byte[sizeof(int)];
-            int lengthRead = 0, remaining = 0;
-            bool protocolSelected = false;
             long window = Environment.TickCount64, frameStart = 0; int count = 0;
             while (!lifetime.IsCancellationRequested)
             {
@@ -81,31 +70,9 @@ public sealed class Peer
                 for (int i = 0; i < received; ++i)
                 {
                     long now = Environment.TickCount64;
-                    if (!protocolSelected)
-                    {
-                        Modern = buffer[i] == 0;
-                        protocolSelected = true;
-                    }
-                    if (frame.Length == 0 && lengthRead == 0) frameStart = now;
+                    if (frame.Length == 0) frameStart = now;
                     if (now - frameStart > 10000) throw new InvalidDataException("Frame timeout");
-                    if (Modern)
-                    {
-                        if (lengthRead < lengthBytes.Length)
-                        {
-                            lengthBytes[lengthRead++] = buffer[i];
-                            if (lengthRead == lengthBytes.Length)
-                            {
-                                remaining = BinaryPrimitives.ReadInt32BigEndian(lengthBytes);
-                                if (remaining is < 1 or > Wire.MaximumFrameBytes)
-                                    throw new InvalidDataException("Invalid frame length");
-                            }
-                            continue;
-                        }
-                        frame.WriteByte(buffer[i]);
-                        if (--remaining != 0) continue;
-                        lengthRead = 0;
-                    }
-                    else if (buffer[i] != 0)
+                    if (buffer[i] != 0)
                     {
                         if (frame.Length >= Wire.MaximumFrameBytes) throw new InvalidDataException("Frame too large");
                         frame.WriteByte(buffer[i]); continue;
@@ -158,7 +125,7 @@ public sealed class Peer
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 if (socket is null) await client!.GetStream().WriteAsync(bytes, timeout.Token);
-                else await socket.SendAsync(bytes.AsMemory(sizeof(int)), WebSocketMessageType.Text, true, timeout.Token);
+                else await socket.SendAsync(bytes, WebSocketMessageType.Text, true, timeout.Token);
                 Interlocked.Add(ref queuedBytes, -bytes.Length);
             }
         }

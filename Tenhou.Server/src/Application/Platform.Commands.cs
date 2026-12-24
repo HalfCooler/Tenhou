@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.Json;
 using Tenhou.Server.Protocol;
 using Tenhou.Server.Rules;
 using Tenhou.Server.Rules.Riichi;
@@ -15,7 +14,7 @@ public sealed partial class Platform
     private void Command(Session session, WireMessage message, string raw)
     {
         string tag = message.Tag; Presence current = presence[session.Token];
-        if (current.Peer is { Modern: true } peer && tag == "SWITCHPANEL")
+        if (tag == "SWITCHPANEL")
         {
             bool origin = message.Get("panel") switch
             {
@@ -32,24 +31,35 @@ public sealed partial class Platform
                 session.PracticePanel = !origin;
                 Save();
             }
-            peer.SendJson(PlatformWire.Encode("LobbyPanelChanged", new Dictionary<string, string>
-            {
-                ["panel"] = current.Origin ? "ranked" : "practice", ["reason"] = error
-            }));
+            Send(session.Token, Wire.Encode("PANEL", ("panel", current.Origin ? "ranked" : "practice"), ("reason", error)));
             if (error.Length == 0)
             {
-                if (!origin) Catalog(peer);
+                if (!origin && current.Peer is Peer peer) Catalog(peer);
                 Lobby(session);
             }
             return;
         }
-        if (current.Peer is { Modern: true } logoutPeer && tag == "LOGOUT")
+        if (tag == "LOGOUT")
         {
             if (session.Table.Length != 0) throw new ArgumentException("Match is still attached");
             session.ResumeTokenHash = "";
             current.Reservations.Clear();
+            Peer logoutPeer = current.Peer ?? throw new ArgumentException("Authentication required");
             Disconnected(logoutPeer);
-            logoutPeer.SendJson(PlatformWire.Encode("LoggedOut", new Dictionary<string, string>()));
+            logoutPeer.Send(Wire.Encode("LOGGEDOUT"));
+            return;
+        }
+        if (tag == "SETNAME")
+        {
+            string name = message.Get("name").Trim();
+            if (session.Account.Length == 0 && session.Table.Length == 0 && session.Room == 0 &&
+                name.Length is > 0 and <= 10 && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '-'))
+                session.GuestName = name;
+            return;
+        }
+        if (tag == "ROOMREAD")
+        {
+            if (session.Room != 0) RoomSnapshot(session);
             return;
         }
         if (current.Origin && OriginCommand(session, message)) return;
@@ -106,26 +116,50 @@ public sealed partial class Platform
         {
             if (tag == "NEXTREADY" && table.Match.HandEnded && table.Record.Stage == "play")
             { table.Record.Stage = "next"; table.Ready.Clear(); }
+            if (tag == "NEXTREADY" && table.Record.Stage == "intro") table.Ready.Add(session.Token);
             if ((tag == "GOK" && table.Record.Stage == "gok") || (tag == "STARTREADY" && table.Record.Stage == "prepare")
                 || (tag == "NEXTREADY" && table.Record.Stage == "next")) table.Ready.Add(session.Token);
             Send(session.Token, Wire.Encode("READYACK", ("table", table.Record.Id), ("kind", tag)));
             return;
         }
-        if (table.Paused) { Restore(table, session.Token); return; }
+        if (table.Paused) { Restore(table, session.Token, handshake: false); return; }
         if (table.Record.Stage != "play") throw new ArgumentException("Table not accepting actions");
         if (table.Presentation.GameTag == "VGO" && message.Get("table") != table.Record.Id) return;
-        if (message.Int("window", 1) != table.Windows[seat]) { table.Declared[seat] = -1; Restore(table, session.Token); return; }
+        if (message.Attributes.ContainsKey("window") && message.Int("window", 1) != table.Windows[seat])
+        { table.Declared[seat] = -1; Restore(table, session.Token, handshake: false); return; }
+        if (table.Presentation.GameTag == "VGO" && !message.Attributes.ContainsKey("window")) return;
         Dictionary<string, string> attributes = new(message.Attributes); attributes.Remove("window");
         WireMessage actionMessage = new(tag, attributes); IReadOnlyList<MatchAction> actions = table.Match.GetActions(seat);
-        if (tag == "REACH" && attributes.Count == 1 && table.Declared[seat] < 0)
+        if (tag == "REACH" && table.Declared[seat] < 0)
         {
-            int tile = actionMessage.Int("hai", 0, 135);
-            if (!actions.Any(a => a.Kind == "riichi" && a.Tiles.SequenceEqual(new[] { tile }))) throw new ArgumentException("Illegal riichi");
-            table.Declared[seat] = tile; return;
+            if (attributes.Count == 0)
+            {
+                if (!actions.Any(a => a.Kind == "riichi")) throw new ArgumentException("Illegal riichi");
+                table.Declared[seat] = -2;
+            }
+            else if (attributes.Count == 1)
+            {
+                int tile = actionMessage.Int("hai", 0, 135);
+                if (!actions.Any(a => a.Kind == "riichi" && a.Tiles.SequenceEqual(new[] { tile }))) throw new ArgumentException("Illegal riichi");
+                table.Declared[seat] = tile;
+            }
+            else throw new ArgumentException("Unexpected riichi fields");
+            table.ReachAnnounced[seat] = true;
+            for (int viewer = 0; viewer < table.Record.Humans.Count; ++viewer)
+                Send(table.Record.Humans[viewer], Wire.Encode("REACH",
+                    ("who", (seat - viewer + 4) % 4), ("step", 1)));
+            return;
         }
-        MatchAction action = table.Presentation.Decode(actionMessage, actions, table.Declared[seat]);
+        MatchAction action = table.Presentation.Decode(actionMessage, actions,
+            table.Declared[seat] == -2 && tag == "D" ? actionMessage.Int("p", 0, 135) : table.Declared[seat]);
         if (table.Declared[seat] >= 0 && action.Kind != "riichi") throw new ArgumentException("Riichi requires selected discard");
-        if (!actions.Any(a => a.Equivalent(action))) throw new ArgumentException("Illegal or stale action");
+        if (table.Declared[seat] == -2 && action.Kind != "riichi") throw new ArgumentException("Riichi requires selected discard");
+        if (!actions.Any(a => a.Equivalent(action)))
+        {
+            // Simultaneous claims race: a later chi/pon can arrive after a higher-priority call resolved.
+            if (actions.Count == 0) return;
+            throw new ArgumentException("Illegal or stale action");
+        }
         table.Declared[seat] = -1;
         if (table.Started[seat] != 0)
         {
@@ -133,80 +167,6 @@ public sealed partial class Platform
             table.Record.Reserve[seat] = Math.Max(0, table.Record.Reserve[seat] - Math.Max(0, spent - BaseTime(table)));
         }
         Apply(table, seat, action); Save(); Flush(table);
-    }
-    private void StructuredRiichiBarrier(Session session, string type, JsonElement data)
-    {
-        Presence current = presence[session.Token];
-        string matchId = data.TryGetProperty("match_id", out JsonElement idProp) && idProp.ValueKind == JsonValueKind.String
-            ? idProp.GetString() ?? "" : "";
-        if (type == "AcknowledgeMatchResult")
-        {
-            if (session.Table.Length == 0 || !tables[session.Table].Match.IsComplete)
-                throw new ArgumentException("Match is not complete");
-            if (matchId.Length > 0 && matchId != session.Table) return;
-            string id = session.Table;
-            session.Table = "";
-            if (sessions.Values.All(s => s.Table != id)) tables.Remove(id);
-            Save();
-            Lobby(session);
-            return;
-        }
-        if (session.Table.Length == 0 && current.Exited) return;
-        if (session.Table.Length == 0) throw new ArgumentException("No active table");
-        Table table = tables[session.Table];
-        if (matchId.Length > 0 && matchId != table.Record.Id) return;
-        if (type == "RequestNextRound" && table.Match.HandEnded && table.Record.Stage == "play")
-        {
-            table.Record.Stage = "next";
-            table.Ready.Clear();
-        }
-        if ((type == "AcknowledgeMatchAssignment" && table.Record.Stage == "gok")
-            || (type == "AcknowledgeMatchIntro" && table.Record.Stage == "intro")
-            || (type == "RequestNextRound" && table.Record.Stage == "next"))
-            table.Ready.Add(session.Token);
-        string ackKind = type switch
-        {
-            "AcknowledgeMatchAssignment" => "GOK",
-            "AcknowledgeMatchIntro" => "INTRO",
-            "RequestNextRound" => "NEXTREADY",
-            _ => type
-        };
-        Send(session.Token, Wire.Encode("READYACK", ("table", table.Record.Id), ("kind", ackKind)));
-    }
-    private void StructuredRiichiAction(Session session, string type, JsonElement data)
-    {
-        Presence current = presence[session.Token];
-        if (session.Table.Length == 0 && current.Exited) return;
-        if (session.Table.Length == 0) throw new ArgumentException("No active table");
-        Table table = tables[session.Table];
-        if (table.Match is not RiichiMatch) throw new ArgumentException("Table does not accept riichi actions");
-        int seat = table.Record.Humans.IndexOf(session.Token);
-        if (table.Paused) { Restore(table, session.Token); return; }
-        // A timeout or another claim may resolve the window while a tap is in flight.
-        if (data.TryGetProperty("match_id", out var match) && match.ValueKind == JsonValueKind.String &&
-            match.GetString() != table.Record.Id) return;
-        if (table.Record.Stage != "play" || (data.TryGetProperty("window_id", out var window) &&
-            window.ValueKind == JsonValueKind.Number && window.TryGetInt32(out int id) && id != table.Windows[seat]))
-        { Restore(table, session.Token); return; }
-        IReadOnlyList<MatchAction> actions = table.Match.GetActions(seat);
-        (string matchId, int windowId, MatchAction action) = PlatformRiichiWire.DecodeStructuredAction(type, data, actions);
-        if (matchId.Length > 0 && matchId != table.Record.Id) return;
-        if (windowId != table.Windows[seat])
-        {
-            table.Declared[seat] = -1;
-            Restore(table, session.Token);
-            return;
-        }
-        if (!actions.Any(a => a.Equivalent(action))) throw new ArgumentException("Illegal or stale action");
-        table.Declared[seat] = -1;
-        if (table.Started[seat] != 0)
-        {
-            int spent = table.Record.Elapsed[seat] + (int)(Now - table.Started[seat]);
-            table.Record.Reserve[seat] = Math.Max(0, table.Record.Reserve[seat] - Math.Max(0, spent - BaseTime(table)));
-        }
-        Apply(table, seat, action);
-        Save();
-        Flush(table);
     }
     private void RoomCommand(Session session, WireMessage message, string raw)
     {

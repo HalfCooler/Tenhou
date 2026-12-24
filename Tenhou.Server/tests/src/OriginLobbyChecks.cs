@@ -162,6 +162,8 @@ internal static partial class Program
             Check(closed.Get("types") == "", "Deadline retained a contest ticket");
             await Queue(unseated, 0x19, "", "CLOSED", contest: true);
             await Task.WhenAll(contestSeats.Select(c => c.Send("<GOK/>")));
+            await Task.WhenAll(contestSeats.Select(c => c.Until("TAIKYOKU")));
+            await Task.WhenAll(contestSeats.Select(c => c.Send("<NEXTREADY/>")));
             await Task.WhenAll(contestSeats.Select(c => c.Until("INIT")));
 
             // Cancel was processed before the last seat. Later the last seat is
@@ -179,12 +181,14 @@ internal static partial class Program
             Check(games.All(g => g.Get("table") == table && g.Get("lobby") == "L0000" && g.Get("reservation") == "17" &&
                 g.Get("ranked") == "1" && g.Get("exit") == "0"), "Ranked match or cancel/GO ordering differed across seats");
             await Task.WhenAll(players.Select(p => p.Send("<GOK/>")));
+            await Task.WhenAll(players.Select(p => p.Until("TAIKYOKU")));
+            await Task.WhenAll(players.Select(p => p.Send("<NEXTREADY/>")));
             await Task.WhenAll(players.Select(p => p.Until("INIT")));
             await first.DisposeAsync();
             Check((await second.Until("PAUSED")).Get("show") == "1", "Disconnect did not pause the committed match");
             players[0] = new Client();
             await players[0].Connect(port); await players[0].Login(name: member.Id, origin: true);
-            await players[0].Until("RESTORED");
+            await players[0].Until("REINIT");
             Check(players[0].Seen.Last(m => m.Tag == "GO").Get("table") == table &&
                 players[0].Seen.Last(m => m.Tag == "RESERVATIONS").Get("types") == "", "Recovery lost the committed table or replayed other tickets");
             Check((await second.Until("PAUSED")).Get("show") == "0", "Rejoined table stayed paused");
@@ -255,7 +259,7 @@ internal static partial class Program
             {
                 await seats[i].Connect(port);
                 await seats[i].Login(name: "origin_completed" + i, origin: true);
-                await seats[i].Until("RESTORED");
+                await seats[i].Until("REINIT");
             }
             foreach (Client seat in seats)
             {
@@ -263,14 +267,13 @@ internal static partial class Program
                 do { state = await seat.Until("PAUSED"); } while (state.Get("show") != "0");
             }
             Client actor = seats[final.Seat];
-            string window = actor.Seen.Last(m => m.Attributes.ContainsKey("window")).Get("window");
             MatchAction action = final.Action!;
             await actor.Send(action.Kind switch
             {
-                "discard" => Wire.Encode("D", ("p", action.Tiles[0]), ("window", window)),
-                "skip" => Wire.Encode("N", ("window", window)),
-                "ron" => Wire.Encode("N", ("type", 6), ("window", window)),
-                "tsumo" => Wire.Encode("N", ("type", 7), ("window", window)),
+                "discard" => Wire.Encode("D", ("p", action.Tiles[0])),
+                "skip" => "<N/>",
+                "ron" => Wire.Encode("N", ("type", 6)),
+                "tsumo" => Wire.Encode("N", ("type", 7)),
                 _ => throw new Exception("Unexpected final action in contest fixture: " + action.Kind)
             });
             await Task.WhenAll(seats.Select(c => c.Until("PROF")));

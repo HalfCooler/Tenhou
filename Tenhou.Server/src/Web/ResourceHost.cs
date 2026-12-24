@@ -113,18 +113,7 @@ internal static class ResourceHost
             js = ReplaceChecked(js, "Ha.style.fontSize=k/cb/50", "Ha.style.fontSize=Math.min(originalWidth,b)/cb/50");
             // A later animation callback can remove the sprite after Tb has batched its offset.
             js = ReplaceChecked(js, "b=b[5]||n.ra;", "b=b[5]||n.ra;if(!n.c)continue;");
-            // Use the native log-to-REINIT reducer for a masked, local-seat history.
-            js = ReplaceChecked(js, "Nb.REINIT=Nb.INIT;", """
-                Nb.REINIT=Nb.INIT;
-                window.DesktopLan.fold=function(frames){
-                    var init=frames[0];init.hai0=init.hai;
-                    frames.forEach(function(f){f.tag=f.tag.toUpperCase();Lb.Wc(f)});
-                    var result=Rb(frames,0,-1);
-                    delete result.hai1;delete result.hai2;delete result.hai3;
-                    return result;
-                };
-                window.DesktopLan.replay=function(frame){Nb.cb(Lb.Wc(frame))};
-                """);
+            js = ReplaceChecked(js, "Nb.REINIT=Nb.INIT;", "Nb.REINIT=Nb.INIT;");
             // The LAN sanma engine reserves eight replacement tiles, four more than 1141.
             js = ReplaceChecked(js, "122-e[0]-Mb.Ob", "122-e[0]-Mb.Ob-(U.a==1&&(U.I&t.l)?4:0)");
             // Match the resize handler when the view is smaller than the selected pack.

@@ -232,7 +232,7 @@ namespace tenhou {
         }
         if (snapshot.native_service) {
             if (origin_lobby && ApplyOriginLobby(message)) return {};
-            if (snapshot.platform_json && tag == "PANEL") {
+            if (tag == "PANEL") {
                 const auto panel = Attribute(message, "panel");
                 const auto reason = Attribute(message, "reason");
                 if (panel != "ranked" && panel != "practice") Fail("Invalid platform lobby panel");
@@ -389,6 +389,15 @@ namespace tenhou {
                 snapshot.native_token = token;
                 native_token = token;
                 snapshot.native_request = Integer(Attribute(message, "rid"));
+                if (snapshot.phase == LobbyPhase::AwaitHelo) snapshot.phase = LobbyPhase::AwaitLobby;
+                if (Attribute(message, "seated") == "1") {
+                    snapshot.recovering = true;
+                    resume_connection = true;
+                }
+                if (message.attributes.count("panel")) {
+                    origin_lobby = Attribute(message, "panel") == "ranked";
+                    snapshot.origin_lobby.reset();
+                }
                 return {};
             }
             if (tag == "ACCEPT" || tag == "REJECT") {
@@ -616,10 +625,12 @@ namespace tenhou {
                 !(official && snapshot.recovering && (snapshot.phase == LobbyPhase::AwaitLobby ||
                                                       (snapshot.phase == LobbyPhase::AwaitHelo && tag == "GO"))))
                 Fail("Game message before lobby confirmation");
-            if (!snapshot.native_service && resume_connection && snapshot.recovering && tag != "GO" && tag != "UN" &&
-                tag != "TAIKYOKU" && tag != "SAIKAI" && tag != "REINIT" && !(official && (tag == "INIT" || tag == "BYE")))
+            if (resume_connection && snapshot.recovering && tag != "GO" && tag != "UN" &&
+                tag != "TAIKYOKU" && tag != "SAIKAI" && tag != "REINIT" &&
+                !((official || snapshot.native_service) && (tag == "INIT" || tag == "BYE")))
                 Fail("Expected REINIT before resumed game events");
-            if (tag == "REINIT" && (!game_.state.started || (resume_connection && !recovery_go_ && !official))) Fail(
+            if (tag == "REINIT" && (!game_.state.started || (resume_connection && !recovery_go_ && !official &&
+                                                            !snapshot.native_service))) Fail(
                 "REINIT before recovery GO");
             const auto before = game_.state;
             auto game_message = message;
@@ -635,10 +646,11 @@ namespace tenhou {
                 rejoin_received_ = false;
                 official_start_ready_ = false;
             }
-            if (official && tag == "SAIKAI") {
+            if ((official || snapshot.native_service) && tag == "SAIKAI") {
                 resume_connection = snapshot.recovering = recovery_go_ = true;
             }
             if (snapshot.native_service && tag == "GO") {
+                official_start_ready_ = false;
                 if (snapshot.origin_lobby) {
                     const auto type = Integer(Attribute(message, "reservation"));
                     if (Attribute(message, "lobby") != snapshot.lobby ||
@@ -685,15 +697,17 @@ namespace tenhou {
                         snapshot.match_result += " | Final scores / points: " + game_.state.final_scores;
                 }
             }
-            if (official) {
-                if (tag == "GO") return {"<GOK />"};
+            if (official || snapshot.native_service) {
+                if (tag == "GO") {
+                    recovery_go_ = resume_connection || snapshot.recovering;
+                    return interactive_games ? std::vector<std::string>{"<GOK />"} : std::vector<std::string>{};
+                }
                 if (tag == "TAIKYOKU" && !official_start_ready_ && !snapshot.recovering) {
                     official_start_ready_ = true;
                     return {"<NEXTREADY />"};
                 }
                 return {};
             }
-            if (snapshot.native_service && snapshot.recovering) return {};
             if (tag == "GO" && resume_connection) {
                 recovery_go_ = true;
                 if (interactive_games) return {"<GOK />", "<REINIT />"};

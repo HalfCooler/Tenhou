@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Tenhou.Server.Rules;
@@ -146,11 +147,16 @@ public static class Wire
             data["oya"] = Rotate(int.Parse(data["oya"], CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture);
             string[] ten = data["ten"].Split(','); data["ten"] = string.Join(',', Enumerable.Range(0, 4).Select(s => ten[(s + viewer) % 4]));
         }
+        else if (e.Payload is RiichiAcceptedEvent accepted)
+            data["ten"] = string.Join(',', Enumerable.Range(0, 4).Select(s => accepted.Scores[(s + viewer) % 4] / 100));
         else if (tag.Length > 1 && char.IsAsciiDigit(tag[1]) && "TUVWDEFGtuvwdefg".Contains(tag[0], StringComparison.Ordinal))
         {
             char upper = char.ToUpperInvariant(tag[0]); bool draw = "TUVW".Contains(upper, StringComparison.Ordinal);
             string letters = draw ? "TUVW" : "DEFG"; int seat = letters.IndexOf(upper);
-            char code = letters[Rotate(seat)]; if (char.IsLower(tag[0])) code = char.ToLowerInvariant(code);
+            char code = letters[Rotate(seat)];
+            // Official Tenhou echoes the actor's own discard as uppercase D, including tsumogiri.
+            // 1141 drops inbound tag D while playing because the local client already animated it.
+            if (char.IsLower(tag[0]) && (draw || seat != viewer)) code = char.ToLowerInvariant(code);
             tag = code + (!draw || seat == viewer || openHands ? tag[1..] : "");
         }
         foreach (string key in new[] { "who", "fromWho" })
@@ -185,7 +191,145 @@ public static class Wire
             return new MatchAction(kind, new[] { m.Int("hai0", 0, 135), m.Int("hai1", 0, 135) }.Order().ToArray());
         if (kind is "closed_kan" or "added_kan" or "nuki" && m.Attributes.Count == 2)
             return options.FirstOrDefault(a => a.Kind == kind && a.Tiles.Contains(m.Int("hai", 0, 135))) ?? throw new ArgumentException("Unavailable action");
+        if (kind == "nuki" && m.Attributes.Count == 1)
+            return options.FirstOrDefault(a => a.Kind == "nuki") ?? throw new ArgumentException("Unavailable action");
         if (m.Attributes.Count != 1) throw new ArgumentException("Unexpected action fields");
         return kind == "open_kan" ? options.FirstOrDefault(a => a.Kind == kind) ?? throw new ArgumentException("Unavailable kong") : new MatchAction(kind);
     }
+
+    public static string Encode(WireMessage message) => Encode(message.Tag, message.Attributes);
+
+    public static string EncodeFlatJson(WireMessage message)
+    {
+        if (message.Attributes.Count > 256) throw new ArgumentException("Too many fields");
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("tag", message.Tag);
+            foreach ((string key, string value) in message.Attributes)
+                writer.WriteString(key, value);
+            writer.WriteEndObject();
+        }
+        if (stream.Length is < 1 or > MaximumFrameBytes) throw new ArgumentException("Invalid frame length");
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    public static WireMessage ParseIncoming(string frame, bool browser)
+    {
+        if (!browser) return Parse(frame);
+        string text = frame.Trim();
+        if (text.StartsWith('<')) return Parse(text);
+        return ParseFlatJson(text);
+    }
+
+    public static WireMessage ParseFlatJson(string frame)
+    {
+        if (frame.Length < 2 || Encoding.UTF8.GetByteCount(frame) > MaximumFrameBytes)
+            throw new ArgumentException("Invalid frame length");
+        using JsonDocument document = JsonDocument.Parse(frame, new JsonDocumentOptions { MaxDepth = 4 });
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new ArgumentException("Expected a flat protocol message");
+        Dictionary<string, string> attributes = new(StringComparer.Ordinal);
+        string? tag = null;
+        int count = 0;
+        foreach (JsonProperty property in document.RootElement.EnumerateObject())
+        {
+            if (++count > 257) throw new ArgumentException("Too many fields");
+            string value = property.Value.ValueKind switch
+            {
+                JsonValueKind.String => property.Value.GetString() ?? "",
+                JsonValueKind.Number => property.Value.GetRawText(),
+                JsonValueKind.True => "1",
+                JsonValueKind.False => "0",
+                _ => throw new ArgumentException("Expected a flat scalar field: " + property.Name)
+            };
+            if (property.Name == "tag") tag = value;
+            else if (!attributes.TryAdd(property.Name, value))
+                throw new ArgumentException("Duplicate field: " + property.Name);
+        }
+        if (string.IsNullOrEmpty(tag) || tag.Length > 64) throw new ArgumentException("Missing tag");
+        return new WireMessage(tag, attributes);
+    }
+
+    public static WireMessage BuildReinit(RiichiMatch match, int viewer, bool openHands, bool omitPending)
+    {
+        RiichiRoundSnapshot snapshot = match.BuildRoundSnapshot()
+            ?? throw new InvalidOperationException("No round to restore");
+        int[] hands = snapshot.Seats.Select(s => s.HandTileIds.Length).ToArray();
+        int[][] tiles = snapshot.Seats.Select(s => s.HandTileIds.ToArray()).ToArray();
+        RiverTile[][] rivers = snapshot.Seats.Select(s => s.Discards.ToArray()).ToArray();
+        int[] riichi = snapshot.Seats.Select(s => s.RiichiState).ToArray();
+        MatchEvent? last = CurrentRoundEvents(match).LastOrDefault();
+        if (omitPending && last is not null && !snapshot.Ended)
+        {
+            if (last.Payload is TileDrawnEvent drawn && drawn.Seat == viewer)
+            {
+                tiles[drawn.Seat] = tiles[drawn.Seat].Where(t => t != drawn.TileId).ToArray();
+                hands[drawn.Seat] = tiles[drawn.Seat].Length;
+            }
+            else if (last.Payload is TileDiscardedEvent discarded && discarded.Seat != viewer
+                && rivers[discarded.Seat].Length > 0 && rivers[discarded.Seat][^1].TileId == discarded.TileId)
+            {
+                rivers[discarded.Seat] = rivers[discarded.Seat][..^1];
+            }
+        }
+        int Rotate(int seat) => (seat - viewer + 4) % 4;
+        List<int> seed = [snapshot.RoundIndex, snapshot.Honba, snapshot.RiichiSticks, snapshot.Dice[0], snapshot.Dice[1], .. snapshot.DoraIndicators];
+        Dictionary<string, string> attrs = new()
+        {
+            ["seed"] = string.Join(',', seed),
+            ["ten"] = string.Join(',', Enumerable.Range(0, 4).Select(i => snapshot.Seats[(i + viewer) % 4].Score / 100)),
+            ["oya"] = Rotate(snapshot.Dealer).ToString(CultureInfo.InvariantCulture),
+            ["hai"] = string.Join(',', tiles[viewer])
+        };
+        if (openHands)
+            for (int seat = 0; seat < 4; ++seat)
+                if (seat != viewer && tiles[seat].Length > 0)
+                    attrs["open" + Rotate(seat)] = string.Join(',', tiles[seat]);
+        for (int seat = 0; seat < 4; ++seat)
+        {
+            int local = Rotate(seat);
+            RiichiSeatSnapshot state = snapshot.Seats[seat];
+            int[] melds = state.Melds.Select(m => Meld.EncodeLegacy(m.Kind, m.Seat, m.FromSeat, m.CalledTileId, m.AddedTileId, m.TileIds))
+                .Concat(state.NukiTileIds.Select(t => (t << 8) | 32)).ToArray();
+            if (melds.Length > 0) attrs["m" + local] = string.Join(',', melds);
+            List<int> kawa = [];
+            foreach (RiverTile discard in rivers[seat])
+            {
+                if (discard.Claimed) continue;
+                if (discard.Riichi) kawa.Add(255);
+                if (discard.FromDraw) kawa.Add(254);
+                kawa.Add(discard.TileId);
+            }
+            if (riichi[seat] == 1 && (kawa.Count == 0 || kawa[^1] != 255)
+                && rivers[seat].All(d => !d.Riichi || d.Claimed)) kawa.Add(255);
+            if (kawa.Count > 0) attrs["kawa" + local] = string.Join(',', kawa);
+        }
+        if (match.GetActions(viewer).Count > 0 && match.Events.Count > 0
+            && match.Events[^1].Hints.TryGetValue(viewer, out int hint) && hint != 0)
+            attrs["t"] = hint.ToString(CultureInfo.InvariantCulture);
+        return new WireMessage("REINIT", attrs);
+    }
+
+    public static IEnumerable<MatchEvent> CurrentRoundEvents(RiichiMatch match)
+    {
+        int start = match.Events.Count - 1;
+        while (start >= 0 && match.Events[start].Payload is not RoundStartedEvent) --start;
+        if (start < 0) yield break;
+        for (int i = start; i < match.Events.Count; ++i) yield return match.Events[i];
+    }
+
+    public static MatchEvent? RestoreTail(RiichiMatch match, int viewer)
+    {
+        if (match.HandEnded || match.IsComplete) return null;
+        MatchEvent? last = CurrentRoundEvents(match).LastOrDefault();
+        if (last?.Payload is TileDrawnEvent drawn && drawn.Seat == viewer) return last;
+        if (last?.Payload is TileDiscardedEvent discarded && discarded.Seat != viewer
+            && match.GetActions(viewer).Count > 0) return last;
+        if (last?.Payload is RiichiDeclaredEvent declared && declared.Seat == viewer) return last;
+        return null;
+    }
+
+    public static bool NeedsRestoreTail(RiichiMatch match, int viewer) => RestoreTail(match, viewer) is not null;
 }

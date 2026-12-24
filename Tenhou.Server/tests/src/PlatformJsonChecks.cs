@@ -1,337 +1,314 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json;
+using System.Net.WebSockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Tenhou.Server.Application;
 using Tenhou.Server.Infrastructure;
 using Tenhou.Server.Protocol;
+using Tenhou.Server.Rules;
+using Tenhou.Server.Rules.Riichi;
 
 namespace Tenhou.Server.Tests;
 
 internal static partial class Program
 {
-    private sealed class PlatformClient : IDisposable
+    private sealed class XmlClient : IAsyncDisposable
     {
         private readonly TcpClient tcp = new();
-        private readonly CancellationTokenSource deadline = new(TimeSpan.FromSeconds(12));
-
-        public async Task Connect(int port) => await tcp.ConnectAsync(IPAddress.Loopback, port, deadline.Token);
-
-        public async Task Send(string type, object data, bool split = false)
+        private readonly Queue<WireMessage> pending = [];
+        private readonly List<byte> partial = [];
+        public List<WireMessage> Seen { get; } = [];
+        public async Task Connect(int port) => await tcp.ConnectAsync(IPAddress.Loopback, port);
+        public async Task Send(string text) => await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(text + '\0'));
+        public async Task Send(WireMessage message) => await Send(Wire.Encode(message));
+        public Task<WireMessage> Until(string tag) => UntilAny(tag);
+        public async Task<WireMessage> UntilAny(string? tag = null)
         {
-            byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { version = 2, type, data });
-            byte[] frame = new byte[4 + body.Length];
-            BinaryPrimitives.WriteInt32BigEndian(frame, body.Length);
-            body.CopyTo(frame.AsSpan(4));
-            NetworkStream stream = tcp.GetStream();
-            if (split) await stream.WriteAsync(frame.AsMemory(0, 2), deadline.Token);
-            await stream.WriteAsync(frame.AsMemory(split ? 2 : 0), deadline.Token);
-        }
-
-        public List<(string Type, JsonElement Data)> Seen { get; } = [];
-
-        public async Task<(string Type, JsonElement Data)> Next()
-        {
-            NetworkStream stream = tcp.GetStream();
-            byte[] header = new byte[4];
-            await stream.ReadExactlyAsync(header, deadline.Token);
-            int length = BinaryPrimitives.ReadInt32BigEndian(header);
-            Check(length is > 0 and <= 65536, "Invalid JSON response length");
-            byte[] payload = new byte[length];
-            await stream.ReadExactlyAsync(payload, deadline.Token);
-            using JsonDocument doc = JsonDocument.Parse(payload);
-            string actual = doc.RootElement.GetProperty("type").GetString() ?? "";
-            JsonElement data = doc.RootElement.GetProperty("data").Clone();
-            if (actual == "RequestError") throw new InvalidOperationException(data.GetRawText());
-            Seen.Add((actual, data));
-            return (actual, data);
-        }
-
-        public async Task<JsonElement> Until(string type)
-        {
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(45));
             while (true)
             {
-                (string actual, JsonElement data) = await Next();
-                if (actual == type) return data;
+                if (pending.TryDequeue(out WireMessage? item))
+                {
+                    Seen.Add(item);
+                    if (item.Tag == "ERR") throw new InvalidOperationException(item.Get("text"));
+                    if (tag is null || item.Tag == tag) return item;
+                    continue;
+                }
+                byte[] buffer = new byte[8192];
+                int count = await tcp.GetStream().ReadAsync(buffer, timeout.Token);
+                Check(count > 0, "Connection closed while awaiting " + tag);
+                for (int i = 0; i < count; ++i)
+                    if (buffer[i] == 0) { pending.Enqueue(Wire.Parse(Encoding.UTF8.GetString(partial.ToArray()))); partial.Clear(); }
+                    else partial.Add(buffer[i]);
             }
         }
+        public async Task Login(string name = "NoName", bool register = false, bool origin = false)
+        {
+            await Send(Wire.Encode("HELO", ("name", name), ("sx", "M")));
+            await Until("HELO");
+            await Send(Wire.Encode("CAPS", ("version", "1"), ("sx", "M"), ("password", "fixture-password"),
+                ("nickname", "协议玩家"), ("register", register ? "1" : "0"), ("lobby", origin ? "origin" : ""),
+                ("presentation", "0")));
+            await Until("SESSION");
+            if (origin) await Until("CHAT");
+            else { await Until("CATALOGEND"); await Until("CS"); }
+        }
+        public ValueTask DisposeAsync() { tcp.Dispose(); return ValueTask.CompletedTask; }
+    }
 
+    private sealed class BrowserClient : IDisposable
+    {
+        private readonly ClientWebSocket socket = new();
+        private readonly CancellationTokenSource deadline = new(TimeSpan.FromSeconds(12));
+        public List<WireMessage> Seen { get; } = [];
+        private readonly int webPort;
+        public BrowserClient(int webPort) => this.webPort = webPort;
+        public async Task Connect()
+        {
+            socket.Options.SetRequestHeader("Origin", "http://127.0.0.1:" + webPort);
+            await socket.ConnectAsync(new Uri("ws://127.0.0.1:" + webPort + "/4/game"), deadline.Token);
+        }
+        public async Task Send(string tag, params (string Key, object Value)[] values)
+        {
+            Dictionary<string, string> attrs = values.ToDictionary(v => v.Key, v => Convert.ToString(v.Value) ?? "");
+            string json = Wire.EncodeFlatJson(new WireMessage(tag, attrs));
+            await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, deadline.Token);
+        }
+        public async Task SendXml(string xml) =>
+            await socket.SendAsync(Encoding.UTF8.GetBytes(xml), WebSocketMessageType.Text, true, deadline.Token);
+        public async Task<WireMessage> Until(string tag)
+        {
+            byte[] buffer = new byte[65536];
+            while (true)
+            {
+                int size = 0;
+                ValueWebSocketReceiveResult frame;
+                do
+                {
+                    frame = await socket.ReceiveAsync(buffer.AsMemory(size), deadline.Token);
+                    size += frame.Count;
+                } while (!frame.EndOfMessage);
+                WireMessage message = Wire.ParseFlatJson(Encoding.UTF8.GetString(buffer, 0, size));
+                Seen.Add(message);
+                if (message.Tag == "ERR") throw new InvalidOperationException(message.Get("text"));
+                if (message.Tag == tag) return message;
+            }
+        }
         public void Dispose()
         {
-            tcp.Dispose();
+            socket.Dispose();
             deadline.Dispose();
         }
     }
 
-    private static async Task PlatformJsonChecks()
+    private static async Task ReadyMatch(XmlClient client)
     {
-        TcpListener reserve = new(IPAddress.Loopback, 0);
-        reserve.Start();
-        int port = ((IPEndPoint)reserve.LocalEndpoint).Port;
-        reserve.Stop();
-        string directory = Path.Combine(Path.GetTempPath(), "tenhou-platform-json-" + Guid.NewGuid().ToString("N"));
-        var settings = new ServerSettings { Port = port, DataDirectory = directory };
-        var registry = Registries();
-        string token;
-        async Task Run(Func<Task> test)
-        {
-            using JsonStore store = new(directory);
-            using CancellationTokenSource stop = new();
-            Task server = new TcpHost(settings, new Platform(settings, store, registry.Rules, registry.Presentations)).RunAsync(stop.Token);
-            try { await test(); }
-            finally { await stop.CancelAsync(); await server; }
-        }
-
-        token = "";
-        await Run(async () =>
-        {
-            using PlatformClient client = new();
-            await client.Connect(port);
-            await client.Send("RegisterAccount", new { account = "platform_session", nickname = "JSON", password = "fixture-password" }, true);
-            var session = await client.Until("SessionEstablished");
-            token = session.GetProperty("resume_token").GetString() ?? "";
-            Check(token.Length == 64 && session.GetProperty("panel").GetString() == "ranked", "Initial JSON session");
-            await client.Until("LobbyEntered");
-            await client.Send("EnterLobby", new { lobby = "L0000", epoch = "1", rid = "1", room_number = "1234" });
-            Check((await client.Until("LobbyEntered")).GetProperty("lobby").GetString() == "L1234", "Enter private lobby");
-            await client.Send("SwitchLobbyPanel", new { panel = "practice" });
-            await client.Until("LobbyPanelChanged");
-            await client.Until("CatalogCompleted");
-            using PlatformClient concurrent = new();
-            await concurrent.Connect(port);
-            await concurrent.Send("ResumeSession", new { resume_token = token });
-            Check((await concurrent.Until("SessionResumeRejected")).GetProperty("reason").GetString() == "SessionInUse",
-                "Existing connection was displaced");
-        });
-        Check(!File.ReadAllText(Path.Combine(directory, "state.json")).Contains(token, StringComparison.Ordinal),
-            "Resume credential persisted without hashing");
-
-        await Run(async () =>
-        {
-            using PlatformClient client = new();
-            await client.Connect(port);
-            await client.Send("ResumeSession", new { resume_token = token, account = "wrong_account", panel = "ranked" });
-            JsonElement session = await client.Until("SessionEstablished");
-            Check(session.GetProperty("panel").GetString() == "practice", "Resume used client lobby preference");
-            await client.Until("CatalogCompleted");
-            await client.Send("Logout", new { });
-            await client.Until("LoggedOut");
-            using PlatformClient revoked = new();
-            await revoked.Connect(port);
-            await revoked.Send("ResumeSession", new { resume_token = token });
-            Check((await revoked.Until("SessionResumeRejected")).GetProperty("reason").GetString() == "InvalidCredential",
-                "Logout left a reusable credential");
-        });
-        Console.WriteLine("PASS JSON framing, authenticated resume after service restart, panel persistence and logout");
-        await StructuredRiichiJsonChecks();
+        await client.Until("GO");
+        await client.Send("<GOK/>");
+        await client.Until("TAIKYOKU");
+        await client.Send("<NEXTREADY/>");
+        await client.Until("INIT");
     }
 
-    private static async Task StructuredRiichiJsonChecks()
+    private static async Task PlayXmlHand(XmlClient client)
+    {
+        int actions = 0;
+        while (true)
+        {
+            WireMessage message = await NextGame(client);
+            if (message.Tag is "AGARI" or "RYUUKYOKU")
+            {
+                if (!message.Attributes.ContainsKey("owari")) await client.Send("<NEXTREADY/>");
+                else return;
+                continue;
+            }
+            if (message.Tag == "PROF") return;
+            if (!message.Attributes.TryGetValue("t", out string? hintText) || hintText == "0")
+            {
+                if (message.Tag.Length > 1 && message.Tag[0] == 'T' && char.IsAsciiDigit(message.Tag[1]))
+                    await client.Send(Wire.Encode("D", ("p", message.Tag[1..])));
+                continue;
+            }
+            int hint = int.Parse(hintText);
+            if ((hint & 16) != 0) await client.Send(Wire.Encode("N", ("type", 7)));
+            else if ((hint & 8) != 0) await client.Send(Wire.Encode("N", ("type", 6)));
+            else if (message.Tag.Length > 1 && message.Tag[0] == 'T' && char.IsAsciiDigit(message.Tag[1]))
+                await client.Send(Wire.Encode("D", ("p", message.Tag[1..])));
+            else await client.Send("<N/>");
+            Check(++actions < 400, "XML match exceeded action budget");
+        }
+    }
+
+    private static async Task<WireMessage> NextGame(XmlClient client)
+    {
+        while (true)
+        {
+            WireMessage message = await client.UntilAny();
+            if (message.Tag is "CLOCK" or "READYACK" or "PAUSED" or "UN" or "GO" or "TAIKYOKU" or "SAIKAI" or "REACH" or "DORA" or "N")
+                continue;
+            if (message.Tag.Length > 0 && "TUVWDEFGtuvwdefg".Contains(message.Tag[0])
+                && (message.Tag.Length == 1 || char.IsAsciiDigit(message.Tag[1]))) return message;
+            if (message.Tag is "AGARI" or "RYUUKYOKU" or "PROF" or "INIT" or "REINIT") return message;
+        }
+    }
+
+    private static async Task PlatformProtocolChecks()
     {
         TcpListener reserve = new(IPAddress.Loopback, 0);
         reserve.Start();
         int port = ((IPEndPoint)reserve.LocalEndpoint).Port;
         reserve.Stop();
-        string directory = Path.Combine(Path.GetTempPath(), "tenhou-structured-riichi-" + Guid.NewGuid().ToString("N"));
-        var settings = new ServerSettings { Port = port, DataDirectory = directory, BotDelayMs = 0, MatchWaitMs = 0 };
+        TcpListener webReserve = new(IPAddress.Loopback, 0);
+        webReserve.Start();
+        int webPort = ((IPEndPoint)webReserve.LocalEndpoint).Port;
+        webReserve.Stop();
+        string directory = Path.Combine(Path.GetTempPath(), "tenhou-platform-xml-" + Guid.NewGuid().ToString("N"));
+        var settings = new ServerSettings
+        {
+            Port = port, DataDirectory = directory, BotDelayMs = 0, MatchWaitMs = 0,
+            WebUrl = "http://127.0.0.1:" + webPort, HttpEnabled = true, WebSocketEnabled = true, TcpEnabled = true
+        };
         settings.Queues[0].Options["length"] = "single";
         settings.Queues[2].Options["length"] = "single";
         var registry = Registries();
 
-        static void AssertNoLegacyEvents(IEnumerable<(string Type, JsonElement Data)> seen, int viewer)
-        {
-            string[] forbidden = ["PrepareMatchPresentation", "MatchPresentationReady", "RiichiMatchAssigned",
-                "RiichiRoundStarted", "RiichiMeldResolved", "LegacyMatchEvent", "MatchRestoreStarted", "MatchRestored"];
-            foreach ((string type, JsonElement data) in seen)
-            {
-                Check(!forbidden.Contains(type), "Legacy riichi frame leaked on modern JSON wire: " + type);
-                if (type == "TileDrawn")
-                {
-                    int seat = data.GetProperty("seat").GetInt32();
-                    bool hasTile = data.TryGetProperty("tile_id", out JsonElement tileProp) && tileProp.ValueKind != JsonValueKind.Null;
-                    Check(seat == viewer ? hasTile : !hasTile, "TileDrawn visibility violation for seat " + seat);
-                }
-            }
-        }
-
-        static async Task SubmitPreferredAction(PlatformClient client, JsonElement window)
-        {
-            string matchId = window.GetProperty("match_id").GetString() ?? "";
-            int windowId = window.GetProperty("window_id").GetInt32();
-            JsonElement actions = window.GetProperty("actions");
-            JsonElement chosen = actions[0];
-            int bestRank = 99;
-            foreach (JsonElement opt in actions.EnumerateArray())
-            {
-                string kind = opt.GetProperty("kind").GetString() ?? "";
-                int rank = kind is "tsumo" or "ron" ? 0 : kind == "nuki" ? 1 : kind == "riichi" ? 2 : kind == "skip" ? 3 : kind == "discard" ? 4 : 5;
-                if (rank < bestRank) { bestRank = rank; chosen = opt; }
-            }
-            string chosenKind = chosen.GetProperty("kind").GetString() ?? "";
-            int[] tiles = chosen.GetProperty("tile_ids").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            switch (chosenKind)
-            {
-                case "discard": await client.Send("DiscardTile", new { match_id = matchId, window_id = windowId, tile_id = tiles[0] }); break;
-                case "riichi": await client.Send("DeclareRiichi", new { match_id = matchId, window_id = windowId, tile_id = tiles[0] }); break;
-                case "tsumo": await client.Send("ClaimTsumo", new { match_id = matchId, window_id = windowId }); break;
-                case "ron": await client.Send("ClaimRon", new { match_id = matchId, window_id = windowId }); break;
-                case "nuki": await client.Send("ExtractNorth", new { match_id = matchId, window_id = windowId, tile_id = tiles[0] }); break;
-                case "skip": await client.Send("PassCall", new { match_id = matchId, window_id = windowId }); break;
-                case "draw": await client.Send("AbortForNineTerminals", new { match_id = matchId, window_id = windowId }); break;
-                case "pon": await client.Send("CallPon", new { match_id = matchId, window_id = windowId, hand_tile_ids = tiles }); break;
-                case "chi": await client.Send("CallChi", new { match_id = matchId, window_id = windowId, hand_tile_ids = tiles }); break;
-                case "open_kan": await client.Send("DeclareOpenKan", new { match_id = matchId, window_id = windowId }); break;
-                case "closed_kan": await client.Send("DeclareConcealedKan", new { match_id = matchId, window_id = windowId, tile_ids = tiles }); break;
-                case "added_kan": await client.Send("DeclareAddedKan", new { match_id = matchId, window_id = windowId, tile_id = tiles[0] }); break;
-                default: throw new InvalidOperationException("Unhandled action kind: " + chosenKind);
-            }
-        }
-
-        async Task RunServer(Func<Task> body)
+        async Task Run(Func<Task> test)
         {
             using JsonStore store = new(directory);
             using CancellationTokenSource stop = new();
-            Task host = new TcpHost(settings, new Platform(settings, store, registry.Rules, registry.Presentations)).RunAsync(stop.Token);
-            try { await body(); }
-            finally { await stop.CancelAsync(); await host; }
+            Platform platform = new(settings, store, registry.Rules, registry.Presentations);
+            TcpHost host = new(settings, platform);
+            Task tcp = host.RunAsync(stop.Token);
+            Task web = Tenhou.Server.Web.ResourceHost.RunAsync(host, settings.WebUrl!, true, true, stop.Token);
+            try { await test(); }
+            finally { await stop.CancelAsync(); try { await Task.WhenAll(tcp, web); } catch (OperationCanceledException) { } }
         }
 
-        string resumeToken = "";
-        string activeMatchId = "";
-        await RunServer(async () =>
+        string resume = "";
+        await Run(async () =>
         {
-            using PlatformClient client = new();
+            await using XmlClient client = new();
             await client.Connect(port);
-            await client.Send("RegisterAccount", new { account = "structured_p1", nickname = "P1", password = "fixture-password", presentation = "0" });
-            JsonElement session = await client.Until("SessionEstablished");
-            resumeToken = session.GetProperty("resume_token").GetString() ?? "";
-            await client.Until("LobbyEntered");
-            await client.Send("SwitchLobbyPanel", new { panel = "practice" });
-            await client.Until("LobbyPanelChanged");
-            await client.Until("CatalogCompleted");
+            await client.Login("platform_session", register: true, origin: true);
+            WireMessage session = client.Seen.First(m => m.Tag == "SESSION");
+            resume = session.Get("resume_token");
+            Check(resume.Length == 64 && session.Get("panel") == "ranked", "Initial XML session");
+            await client.Send(Wire.Encode("CHAT", ("text", "%2Flobby%201234"), ("lobby", "L0000"), ("epoch", 1), ("rid", 1)));
+            Check((await client.Until("CHAT")).Get("lobby") == "L1234", "Enter private lobby");
+            await client.Send(Wire.Encode("SWITCHPANEL", ("panel", "practice")));
+            await client.Until("PANEL");
+            await client.Until("CATALOGEND");
+            await using XmlClient concurrent = new();
+            await concurrent.Connect(port);
+            await concurrent.Send(Wire.Encode("RESUME", ("token", resume)));
+            Check((await concurrent.Until("RESUMEREJECTED")).Get("reason") == "SessionInUse", "Existing connection was displaced");
+        });
+        Check(!File.ReadAllText(Path.Combine(directory, "state.json")).Contains(resume, StringComparison.Ordinal),
+            "Resume credential persisted without hashing");
 
-            // 1. Full 3-player match: entry -> intro -> deal -> play -> settlement -> return to lobby.
-            await client.Send("StartPractice", new { queue_id = "103" });
-            JsonElement assigned3 = await client.Until("MatchAssigned");
-            string match3 = assigned3.GetProperty("match_id").GetString() ?? "";
-            Check(assigned3.GetProperty("player_count").GetInt32() == 3 && assigned3.GetProperty("seat_mask").GetInt32() == 7,
-                "3-player MatchAssigned metadata mismatch");
-            await client.Send("AcknowledgeMatchAssignment", new { match_id = match3 });
-            JsonElement players3 = await client.Until("MatchPlayers");
-            Check(!players3.GetProperty("players")[3].GetProperty("present").GetBoolean(), "3-player absent seat must be marked present=false");
-            JsonElement intro3 = await client.Until("MatchIntroStarted");
-            Check(intro3.GetProperty("dealer").GetInt32() == 0, "Initial dealer must be seat 0");
-            await client.Send("AcknowledgeMatchIntro", new { match_id = match3 });
-            await client.Until("RoundStarted");
-            int actions3 = 0;
-            bool ended3 = false;
-            while (!ended3)
+        await Run(async () =>
+        {
+            await using XmlClient client = new();
+            await client.Connect(port);
+            await client.Send(Wire.Encode("RESUME", ("token", resume), ("presentation", "0")));
+            WireMessage session = await client.Until("SESSION");
+            Check(session.Get("panel") == "practice", "Resume used stored lobby preference");
+            await client.Until("CATALOGEND");
+            await client.Send("<LOGOUT/>");
+            await client.Until("LOGGEDOUT");
+            await using XmlClient revoked = new();
+            await revoked.Connect(port);
+            await revoked.Send(Wire.Encode("RESUME", ("token", resume)));
+            Check((await revoked.Until("RESUMEREJECTED")).Get("reason") == "InvalidCredential", "Logout left a reusable credential");
+        });
+        Console.WriteLine("PASS XML resume, panel persistence and logout");
+
+        await Run(async () =>
+        {
+            using BrowserClient browser = new(webPort);
+            await browser.Connect();
+            await browser.SendXml("<Z/>");
+            await browser.Until("Z");
+            await browser.Send("HELO", ("name", "NoName"), ("sx", "M"));
+            await browser.Until("HELO");
+            await browser.Send("CAPS", ("version", "1"), ("sx", "M"), ("presentation", "0"));
+            WireMessage session = await browser.Until("SESSION");
+            Check(session.Get("resume_token").Length == 64, "Browser SESSION missing resume token");
+            await browser.Until("CATALOGEND");
+            await browser.Send("SETNAME", ("name", "网页玩家"));
+            await browser.Send("ROOMCREATE", ("rid", 1), ("rule", "riichi"), ("match_type", "standard4"),
+                ("length", "east"), ("full_table", "1"));
+            WireMessage room = await browser.Until("ROOM");
+            Check(room.Get("full_table") == "1" && room.Get("members") == "1", "Friend room snapshot missing lobby fields");
+            await browser.Send("ROOMREAD");
+            await browser.Until("ROOM");
+        });
+        Console.WriteLine("PASS WebSocket flat JSON lobby, heartbeat and friend room");
+
+        await Run(async () =>
+        {
+            await using XmlClient client = new();
+            await client.Connect(port);
+            await client.Login();
+            await client.Send("<JOIN t=\"0,103\"/>");
+            await ReadyMatch(client);
+            await PlayXmlHand(client);
+            await client.Until("PROF");
+            await client.Send("<BYE/>");
+            Console.WriteLine("PASS XML 3-player riichi match");
+
+            await client.Send("<JOIN t=\"0,101\"/>");
+            await ReadyMatch(client);
+            WireMessage init = client.Seen.Last(m => m.Tag == "INIT");
+            Check(init.Get("hai").Split(',').Length == 13, "INIT local hand");
+        });
+
+        string resumePlay = "";
+        string tableId = "";
+        await Run(async () =>
+        {
+            await using XmlClient client = new();
+            await client.Connect(port);
+            await client.Login("resume_play", register: true);
+            resumePlay = client.Seen.First(m => m.Tag == "SESSION").Get("resume_token");
+            await client.Send("<JOIN t=\"0,101\"/>");
+            await ReadyMatch(client);
+            tableId = client.Seen.Last(m => m.Tag == "GO").Get("table");
+            WireMessage draw;
+            while (true)
             {
-                (string type, JsonElement data) = await client.Next();
-                if (type == "ActionWindowOpened") { await SubmitPreferredAction(client, data); ++actions3; }
-                else if (type is "WinningHandSettled" or "DrawSettled")
-                {
-                    if (!data.TryGetProperty("final_standings", out JsonElement fs) || fs.ValueKind == JsonValueKind.Null)
-                        await client.Send("RequestNextRound", new { match_id = match3 });
-                }
-                else if (type == "MatchEnded") ended3 = true;
+                draw = await client.UntilAny();
+                if (draw.Tag.Length > 1 && draw.Tag[0] == 'T' && char.IsAsciiDigit(draw.Tag[1])) break;
+                if (draw.Attributes.ContainsKey("t")) await client.Send("<N/>");
             }
-            Check(actions3 > 0, "3-player match finished with no actions");
-            await client.Send("AcknowledgeMatchResult", new { match_id = match3 });
-            await client.Until("PracticeLobbySnapshot");
-            AssertNoLegacyEvents(client.Seen, 0);
-            Console.WriteLine($"PASS structured 3-player JSON match end-to-end ({actions3} actions)");
-
-            // 2. Start 4-player match and disconnect during intro stage.
-            client.Seen.Clear();
-            await client.Send("StartPractice", new { queue_id = "101" });
-            JsonElement assigned4 = await client.Until("MatchAssigned");
-            activeMatchId = assigned4.GetProperty("match_id").GetString() ?? "";
-            Check(assigned4.GetProperty("player_count").GetInt32() == 4 && assigned4.GetProperty("seat_mask").GetInt32() == 15,
-                "4-player MatchAssigned metadata mismatch");
-            await client.Send("AcknowledgeMatchAssignment", new { match_id = activeMatchId });
-            await client.Until("MatchIntroStarted");
+            await client.Send(Wire.Encode("D", ("p", draw.Tag[1..])));
+            WireMessage discarded;
+            do { discarded = await client.UntilAny(); }
+            while (discarded.Tag != "D" + draw.Tag[1..]);
+            Check(discarded.Tag == "D" + draw.Tag[1..], "Actor discard echo must stay uppercase");
         });
 
-        // Reconnect after restart during intro -> complete intro -> play one discard -> disconnect -> restart!
-        await RunServer(async () =>
+        await Run(async () =>
         {
-            using PlatformClient client = new();
+            await using XmlClient client = new();
             await client.Connect(port);
-            await client.Send("ResumeSession", new { resume_token = resumeToken, presentation = "0" });
-            JsonElement session = await client.Until("SessionEstablished");
-            Check(session.GetProperty("seated").GetString() == "1", "Expected seated=1 on intro resume");
-            JsonElement snap = await client.Until("MatchSnapshot");
-            Check(snap.GetProperty("stage").GetString() == "intro" && snap.GetProperty("match_id").GetString() == activeMatchId,
-                "Expected MatchSnapshot at intro stage");
-            await client.Send("AcknowledgeMatchIntro", new { match_id = activeMatchId });
-            await client.Until("RoundStarted");
-            JsonElement window = await client.Until("ActionWindowOpened");
-            await SubmitPreferredAction(client, window);
-            await client.Until("TileDiscarded");
-            AssertNoLegacyEvents(client.Seen, 0);
+            await client.Send(Wire.Encode("RESUME", ("token", resumePlay)));
+            Check((await client.Until("SESSION")).Get("seated") == "1", "Expected seated resume");
+            await client.Until("GO");
+            WireMessage reinit = await client.Until("REINIT");
+            Check(reinit.Get("hai").Split(',').Length is 13 or 14, "REINIT hand size");
+            Check(!reinit.Attributes.ContainsKey("hai1") && !reinit.Attributes.ContainsKey("hai2"), "REINIT leaked opponent hands");
+            Check(client.Seen.Last(m => m.Tag == "GO").Get("table") == tableId, "Restored a different table");
+            await PlayXmlHand(client);
+            await client.Until("PROF");
+            await client.Send("<BYE/>");
         });
-
-        // Reconnect after restart mid-hand -> verify snapshot privacy -> finish match -> disconnect at complete!
-        await RunServer(async () =>
-        {
-            using PlatformClient client = new();
-            await client.Connect(port);
-            await client.Send("ResumeSession", new { resume_token = resumeToken, presentation = "0" });
-            await client.Until("SessionEstablished");
-            JsonElement snap = await client.Until("MatchSnapshot");
-            Check(snap.GetProperty("stage").GetString() == "play", "Expected MatchSnapshot at play stage");
-            JsonElement seats = snap.GetProperty("round").GetProperty("seats");
-            Check(seats[0].GetProperty("hand_tile_ids").GetArrayLength() >= 13 &&
-                  seats[1].GetProperty("hand_tile_ids").GetArrayLength() == 0 &&
-                  seats[1].GetProperty("hidden_count").GetInt32() >= 13,
-                "MatchSnapshot privacy projection mismatch");
-            Check(seats[0].GetProperty("discards").GetArrayLength() >= 1, "Restored discard missing from MatchSnapshot");
-            if (snap.TryGetProperty("action_window", out JsonElement win) && win.ValueKind == JsonValueKind.Object)
-                await SubmitPreferredAction(client, win);
-            bool ended = false;
-            try
-            {
-                while (!ended)
-                {
-                    (string type, JsonElement data) = await client.Next();
-                    if (type == "ActionWindowOpened") await SubmitPreferredAction(client, data);
-                    else if (type is "WinningHandSettled" or "DrawSettled")
-                    {
-                        if (!data.TryGetProperty("final_standings", out JsonElement fs) || fs.ValueKind == JsonValueKind.Null)
-                            await client.Send("RequestNextRound", new { match_id = activeMatchId });
-                    }
-                    else if (type == "MatchEnded") ended = true;
-                }
-            }
-            catch (Exception ex)
-            {
-                throw new Exception("Last seen: " + string.Join(", ", client.Seen.TakeLast(8).Select(x => x.Type)), ex);
-            }
-            AssertNoLegacyEvents(client.Seen, 0);
-        });
-
-        // Reconnect at complete stage -> verify MatchSnapshot(stage="complete") -> AcknowledgeMatchResult -> return to lobby!
-        await RunServer(async () =>
-        {
-            using PlatformClient client = new();
-            await client.Connect(port);
-            await client.Send("ResumeSession", new { resume_token = resumeToken, presentation = "0" });
-            await client.Until("SessionEstablished");
-            JsonElement snap = await client.Until("MatchSnapshot");
-            Check(snap.GetProperty("stage").GetString() == "complete" &&
-                  snap.GetProperty("round").GetProperty("complete").GetBoolean(),
-                "Expected MatchSnapshot at complete stage");
-            await client.Send("AcknowledgeMatchResult", new { match_id = activeMatchId });
-            await client.Until("PracticeLobbySnapshot");
-            AssertNoLegacyEvents(client.Seen, 0);
-        });
-        Console.WriteLine("PASS structured 4-player JSON match, restart reconnect across intro/play/complete, privacy & return");
+        Console.WriteLine("PASS XML 4-player match, REINIT reconnect, privacy and return");
     }
 }

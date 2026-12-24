@@ -146,7 +146,7 @@ LRESULT CALLBACK Hover(const HWND window, const UINT message, const WPARAM wp, c
                 enabled = ui.can_close_room;
             }
             if (id == 5243) {
-                visible = snapshot.platform_json;
+                visible = snapshot.native_service && !snapshot.official;
                 enabled = ready && !pending && !vm_.draft().room();
             }
             ShowWindow(item.second, visible ? SW_SHOW : SW_HIDE);

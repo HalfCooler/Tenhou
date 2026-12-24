@@ -1,6 +1,6 @@
 # 规则与运行时架构
 
-服务端是一个进程。`TcpHost` 负责异步 `TcpListener` 接入、UTF-8 分帧、发送队列和生命周期；所有房间与牌桌状态由有界 `Channel<HostEvent>` 的单消费者修改。`HostEvent` 使用 C# 15 联合类型表达接入、收到帧、断开和时钟事件。
+服务端是一个进程。`TcpHost` 负责异步 `TcpListener` 接入、UTF-8 XML 分帧、发送队列和生命周期；WebSocket 入口把同一套扁平语义编码为 JSON。所有房间与牌桌状态由有界 `Channel<HostEvent>` 的单消费者修改。`HostEvent` 使用 C# 15 联合类型表达接入、收到帧、断开和时钟事件。
 
 下列代码路径均相对 `Tenhou.Server/src/`。`Rules/Contracts.cs` 定义两个主要接口：
 

@@ -18,7 +18,7 @@
 ## 实现与配置
 
 - `/` 和旧书签 `/play/` 跳转到 `/4/`。局域网面板只用于访客、房间、准备和解散。手牌、牌河、牌山、操作按钮、动画、声音和结算使用 1141 原有路径。官方账号、段位、观战、牌谱服务未接入。
-- `/4/game` 是本地游戏 WebSocket。1141 的游戏连接在本地响应中由 `/4/lan.js` 对接平台 v2，资源连接仍走 `/ws`。TCP 和网页使用同一个规则实例、事件队列及存档。每个座位只接收自己的私有信息。登录使用本地游客身份，无需输入官方 ID。
+- `/4/game` 是本地游戏 WebSocket。1141 的游戏连接在本地响应中由 `/4/lan.js` 对接扁平 JSON，资源连接仍走 `/ws`。对局帧与 TCP XML 一一对应，标准摸打不再翻译。TCP 和网页使用同一个规则实例、事件队列及存档。每个座位只接收自己的私有信息。登录使用本地游客身份，无需输入官方 ID。
 - 构建前需保留 `Facts/Desktop4K/Origin/` 中的 index.html、1141.js、inflate_min.js、图片、字体和语言文件。原文件默认不进 Git，下载脚本会跟随 latest，不能保证取得 1141。发布时还会复制 Windows 运行包的 packs 和 shadows。请保留整个发布目录。[取证和适配记录](../../Facts/Desktop4K/docs/DESKTOP4K.md)
 - `server.json` 里的 `tcpEnabled`、`httpEnabled`、`webSocketEnabled` 分别控制 TCP、网页、WebSocket。网页和两个 WebSocket 端点共用 `webUrl`，缺省时只开 TCP。默认配置只监听回环地址。可用 `--web-ip IPv4` 指定单个网卡地址。使用同一配置和 `--stop` 停服。
 

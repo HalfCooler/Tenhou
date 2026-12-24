@@ -39,6 +39,7 @@ public sealed partial class Platform
         public string[] Offers = ["", "", "", ""];
         public string[] WindowOffers = ["", "", "", ""];
         public int[] Windows = new int[4], Declared = [-1, -1, -1, -1];
+        public bool[] ReachAnnounced = new bool[4];
     }
     private readonly ServerSettings settings;
     private readonly JsonStore store;
@@ -181,59 +182,14 @@ public sealed partial class Platform
         if (!connections.ContainsKey(peer.Id)) return;
         try
         {
-            WireMessage message;
-            if (peer.Modern)
+            WireMessage message = Wire.ParseIncoming(raw, peer.Browser);
+            if (message.Tag == "RESUME" && peer.Token.Length == 0)
             {
-                var frame = PlatformWire.Read(raw);
-                if (frame.Type is "ResumeSession" or "LoginAsGuest" or "LoginWithPassword" or "RegisterAccount")
-                {
-                    if (peer.Hello || peer.Token.Length != 0) throw new ArgumentException("Already authenticated");
-                    peer.Hello = true;
-                    var frameData = PlatformWire.ReadStringMap(frame.Data);
-                    if (frame.Type == "ResumeSession") { ResumePlatformSession(peer, frameData); return; }
-                    bool guest = frame.Type == "LoginAsGuest", register = frame.Type == "RegisterAccount";
-                    peer.Login = guest ? "NoName" : Account.NormalizeId(frameData.GetValueOrDefault("account", ""));
-                    var fields = new Dictionary<string, string>
-                    {
-                        ["version"] = "1", ["register"] = register ? "1" : "0",
-                        ["presentation"] = frameData.GetValueOrDefault("presentation", ""),
-                        ["sx"] = frameData.GetValueOrDefault("sx", ""),
-                        ["token"] = guest ? frameData.GetValueOrDefault("token", "") : "",
-                        ["password"] = guest ? "" : frameData.GetValueOrDefault("password", ""),
-                        ["nickname"] = register ? frameData.GetValueOrDefault("nickname", "") : ""
-                    };
-                    Authenticate(peer, new WireMessage("CAPS", fields));
-                    return;
-                }
-                if (frame.Type == "SetGuestName" && peer.Token.Length > 0)
-                {
-                    Session guest = sessions[peer.Token];
-                    string name = PlatformWire.ReadStringMap(frame.Data).GetValueOrDefault("name", "").Trim();
-                    if (guest.Account.Length == 0 && guest.Table.Length == 0 && guest.Room == 0 &&
-                        name.Length is > 0 and <= 10 && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '-'))
-                        guest.GuestName = name;
-                    return;
-                }
-                if (frame.Type == "ReadRoom" && peer.Token.Length > 0)
-                {
-                    var member = sessions[peer.Token];
-                    if (member.Room != 0) RoomSnapshot(member);
-                    return;
-                }
-                if (peer.Token.Length > 0 && PlatformRiichiWire.IsStructuredAction(frame.Type))
-                {
-                    StructuredRiichiAction(sessions[peer.Token], frame.Type, frame.Data);
-                    return;
-                }
-                if (peer.Token.Length > 0 && frame.Type is "AcknowledgeMatchAssignment" or "AcknowledgeMatchIntro"
-                    or "RequestNextRound" or "AcknowledgeMatchResult")
-                {
-                    StructuredRiichiBarrier(sessions[peer.Token], frame.Type, frame.Data);
-                    return;
-                }
-                message = PlatformWire.ToCommand(frame);
+                if (peer.Hello) throw new ArgumentException("Already authenticated");
+                peer.Hello = true;
+                ResumePlatformSession(peer, message);
+                return;
             }
-            else message = Wire.Parse(raw);
             if (message.Tag == "HEALTH")
             {
                 peer.Send(Wire.Encode("HEALTH", ("version", "1"), ("ready", "1"), ("connections", connections.Count),
@@ -290,12 +246,8 @@ public sealed partial class Platform
         }
         var session = sessions[token];
         if (presence[token].Peer is not null) throw new ArgumentException("该账号已在其他窗口登录");
-        string resumeToken = "";
-        if (peer.Modern)
-        {
-            resumeToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-            session.ResumeTokenHash = HashResumeToken(resumeToken);
-        }
+        string resumeToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        session.ResumeTokenHash = HashResumeToken(resumeToken);
         AttachSession(peer, session, message.Get("lobby") == "origin", message.Get("presentation") == "1",
             message.Get("resume") == "1", resumeToken);
     }
@@ -303,9 +255,9 @@ public sealed partial class Platform
     private static string HashResumeToken(string token) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(token)));
 
-    private void ResumePlatformSession(Peer peer, Dictionary<string, string> fields)
+    private void ResumePlatformSession(Peer peer, WireMessage message)
     {
-        string token = fields.GetValueOrDefault("resume_token", "");
+        string token = message.Get("token", message.Get("resume_token"));
         Session? session = null;
         if (token.Length == 64 && token.All(c => char.IsAsciiHexDigitLower(c)))
         {
@@ -314,13 +266,10 @@ public sealed partial class Platform
         }
         if (session is null || presence[session.Token].Peer is not null)
         {
-            peer.SendJson(PlatformWire.Encode("SessionResumeRejected", new Dictionary<string, string>
-            {
-                ["reason"] = session is null ? "InvalidCredential" : "SessionInUse"
-            }));
+            peer.Send(Wire.Encode("RESUMEREJECTED", ("reason", session is null ? "InvalidCredential" : "SessionInUse")));
             return;
         }
-        AttachSession(peer, session, true, fields.GetValueOrDefault("presentation") == "1", true, token);
+        AttachSession(peer, session, true, message.Get("presentation") == "1", true, token);
     }
 
     private void AttachSession(Peer peer, Session session, bool origin, bool presentation, bool resume, string resumeToken)
@@ -328,10 +277,14 @@ public sealed partial class Platform
         string token = session.Token;
         Presence current = presence[token];
         if (current.Peer is not null) throw new ArgumentException("该账号已在其他窗口登录");
-        if (peer.Modern)
-            origin = session.Table.Length != 0 ? tables[session.Table].Record.OriginLobby.Length != 0
-                : !session.PracticePanel && session.Room == 0;
-        if (peer.Modern) session.PracticePanel = !origin;
+        if (peer.Browser || session.ResumeTokenHash.Length > 0)
+        {
+            if (session.Table.Length != 0)
+                origin = tables[session.Table].Record.OriginLobby.Length != 0;
+            else if (resume)
+                origin = !session.PracticePanel && session.Room == 0;
+        }
+        if (resume) session.PracticePanel = !origin;
         if (session.Table.Length > 0 && origin != (tables[session.Table].Record.OriginLobby.Length > 0))
             throw new ArgumentException("请使用开桌时的大厅模式恢复对局");
         if (!origin || !current.Origin || !resume)
@@ -347,15 +300,9 @@ public sealed partial class Platform
         peer.Token = token; peer.Presentation = presentation;
         current.Peer = peer; current.Presentation = peer.Presentation; current.Exited = false;
         Save();
-        if (peer.Modern)
-            peer.SendJson(PlatformWire.Encode("SessionEstablished", new Dictionary<string, string>
-            {
-                ["resume_token"] = resumeToken,
-                ["request_cursor"] = session.LastRequest.ToString(CultureInfo.InvariantCulture),
-                ["panel"] = origin ? "ranked" : "practice",
-                ["seated"] = session.Table.Length == 0 ? "0" : "1"
-            }));
-        else peer.Send(Wire.Encode("SESSION", ("token", token), ("rid", session.LastRequest)));
+        peer.Send(Wire.Encode("SESSION", ("token", token), ("rid", session.LastRequest),
+            ("resume_token", resumeToken), ("panel", origin ? "ranked" : "practice"),
+            ("seated", session.Table.Length == 0 ? "0" : "1")));
         if (!origin) Catalog(peer);
         Lobby(session);
         if (sessions[token].Table.Length > 0)
@@ -425,14 +372,13 @@ public sealed partial class Platform
             ["owner"] = room.Owner == session.Token ? "1" : "0", ["rid"] = rid,
             ["type"] = presentations.Create(rules.Get(room.Rule).Descriptor, room.Options).DisplayFlags.ToString(CultureInfo.InvariantCulture)
         };
-        if (presence[session.Token].Peer is { Modern: true })
-        {
-            var members = sessions.Values.Where(s => s.Room == room.Number).ToArray();
-            attrs["members"] = members.Length.ToString(CultureInfo.InvariantCulture);
-            attrs["ready"] = members.Count(s => presence[s.Token].Queued).ToString(CultureInfo.InvariantCulture);
-            attrs["queued"] = presence[session.Token].Queued ? "1" : "0";
-            attrs["full_table"] = room.FullTable ? "1" : "0";
-        }
+        var members = sessions.Values.Where(s => s.Room == room.Number).ToArray();
+        attrs["members"] = members.Length.ToString(CultureInfo.InvariantCulture);
+        attrs["ready"] = members.Count(s => presence[s.Token].Queued).ToString(CultureInfo.InvariantCulture);
+        attrs["queued"] = presence[session.Token].Queued ? "1" : "0";
+        attrs["full_table"] = room.FullTable ? "1" : "0";
+        if (room.Options.TryGetValue("match_type", out string? matchType)) attrs["match_type"] = matchType;
+        if (room.Options.TryGetValue("length", out string? length)) attrs["length"] = length;
         Send(session.Token, Wire.Encode("ROOM", attrs));
     }
 }

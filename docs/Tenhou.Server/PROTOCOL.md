@@ -1,14 +1,40 @@
-# 好友平台协议 v1
+# 好友平台协议
 
-传输为 `TcpListener` / TCP、严格 UTF-8、NUL 结尾的扁平 XML 消息。单帧最多 64 KiB、256 个属性；客户端必须处理拆包和粘包。DTD、嵌套节点、重复属性、无效 UTF-8 和超限帧均拒绝。连接有握手、半帧、空闲及发送超时；发送队列与接收事件队列都有边界。
+传输按入口同构映射到同一套扁平语义。单帧最多 64 KiB、256 个属性；客户端必须处理拆包和粘包。DTD、嵌套节点、重复属性、无效 UTF-8 和超限帧均拒绝。连接有握手、半帧、空闲及发送超时；发送队列与接收事件队列都有边界。
 
-保留 XML 与立直事件编码是为了复用现有客户端牌桌。平台版本与官方服务无关：`HELO uname="TENHOU-PLATFORM" version="1"`；不仿造官方认证。
+- **TCP 10080（Windows）**：严格 UTF-8、NUL 结尾的扁平 XML（`<TAG k="v" .../>\0`）。
+- **WebSocket `/4/game`（Desktop 4K）**：与 XML 一一对应的扁平 JSON 对象（`{"tag":"TAG","k":"v",...}`）。心跳兼容 `<Z/>` 与 `{"tag":"Z"}`。
+
+服务端内部只操作 `WireMessage(Tag, Attributes)`，仅在传输出口/入口做无损编解码。平台版本与官方服务无关：`HELO uname="TENHOU-PLATFORM" version="1"`；不仿造官方认证。
+
+## 线格式对照
+
+| 语义 | TCP XML | WebSocket JSON |
+| --- | --- | --- |
+| 心跳 | `<Z/>` | `{"tag":"Z"}` |
+| 登录确认 | `<SESSION token="..." resume_token="..." panel="ranked" seated="0" rid="0"/>` | `{"tag":"SESSION","token":"...","resume_token":"...","panel":"ranked","seated":"0","rid":"0"}` |
+| 本家摸牌 | `<T123 t="32"/>` | `{"tag":"T123","t":"32"}` |
+| 立直确认 | `<REACH who="0" step="2" ten="240,250,250,250"/>` | `{"tag":"REACH","who":"0","step":"2","ten":"240,250,250,250"}` |
+
+JSON 字段值一律为扁平标量，数值与布尔会规范成字符串。未知扩展属性可忽略。
+
+## 原版对局标签速查
+
+| 标签 | 字段与语义 |
+| --- | --- |
+| `T/U/V/W`、`D/E/F/G` | 相对座位 0..3 的摸打。对手摸牌通常只有字母。本家舍牌回执一律大写 `D`，含摸切；对手摸切用小写 `e/f/g`。可带动作提示 `t`。 |
+| `m` | 16 位副露编码。低两位为相对来源；`0x04` 吃、`0x08` 碰、`0x10` 加杠、`0x20` 拔北，否则按来源区分暗杠与大明杠。 |
+| `t` | 动作位掩码：碰 1、大明杠 2、吃 4、荣和 8、自摸 16、立直 32、九种九牌 64、拔北 128。 |
+| `sc` / `owari` | 百点。`sc` 为四席 `(基值, 差分)`；`owari` 前八项为 `(最终点数, 顺位积分)`。座位均已旋转到本家为 0。多响只在最后一条和牌帧携带 `owari`。 |
+| `REINIT` | `seed` 含局索引、本场、供托、骰子与当前全部宝牌指示牌；`hai` 为本家当前手牌；`m0..m3` 为副露；`kawa0..kawa3` 为牌河。河牌 `255` 为立直标记，`254` 为摸切标记，均作用于随后一张舍牌。 |
+
+立直为两步：先 `<REACH hai="实体"/>`，再 `<D p="同一实体"/>`。
 
 ## 登录与目录
 
 1. 客户端发送 `HELO name="NoName" sx="M"`，或以注册账号名登录。
 2. 收到平台 `HELO` 后发送 `CAPS version="1" token="..."`，账号登录附带 `password`，注册附带 `register="1" nickname="..."`。
-3. 服务端返回 `SESSION token="..." rid="..."`，然后下发目录与大厅。
+3. 服务端返回 `SESSION token="..." resume_token="..." panel="ranked|practice" seated="0|1" rid="..."`，然后下发目录与大厅。恢复凭据由服务端随机签发，服务端只存哈希。再次连接可直接发 `<RESUME token="resume_token"/>`。
 
 NoName 的 `token` 只是续接访客会话的提示：令牌有效时恢复原会话；不存在或属于注册账号时自动创建新的访客会话，并用 `SESSION` 返回新令牌，不要求用户手动清理本地文件。注册账号仍使用密码认证。
 
@@ -38,11 +64,11 @@ NoName 的 `token` 只是续接访客会话的提示：令牌有效时恢复原�
 - 普通会场用 `JOIN t="房间号,玩法掩码"`，大会用 `JOIN type="玩法掩码"`。只带 `lobby/epoch/rid` 的 `JOIN` 取消全部预约。`RESERVATIONS lobby/epoch/types/rid/code` 返回当前预约集合、请求编号及拒绝原因。到期主动撤销时 `rid` 为空。
 - `LN lobby/epoch/n/j/g` 下发当前会场的十进制计数向量，长度分别为 4、113、113。当前使用 `n[0]` 连接人数、`n[2]` 预约人数、`j` 各玩法的预约人数、`g` 各玩法进行中的桌数。段位、R 值、名次、会员日期和剩余天数由 `PROFILE` 下发。
 - `UN` 后的 `GO` 带 `lobby/reservation`，明确服务选择的预约。原有 `GO type` 传牌桌呈现用的玩法位，不含段位页掩码。席位一旦提交，该玩家的其他预约同时移除，晚到的取消由已发出的 `GO` 收敛。完成对局后发 `BYE`，服务以 `CHAT` 确认返回原会场。
-- 断线时将未开桌预约移出真人队列。同一服务进程内，`CAPS resume="1"` 可恢复仍符合资格的预约，重新排到队尾。普通登录开始新的排队会话。已开桌时沿用牌桌存档和 `RESTORE/RESTORED`，登录确认中的 `seated="1"` 表示即将恢复牌桌。
+- 断线时将未开桌预约移出真人队列。同一服务进程内，`CAPS resume="1"` 可恢复仍符合资格的预约，重新排到队尾。普通登录开始新的排队会话。已开桌时登录确认中的 `seated="1"` 表示即将恢复牌桌，随后走 `GO` → `UN` → `SAIKAI` → `REINIT`（加当前未决尾帧）。
 
 ## 对局
 
-立直使用 `UN/GO/INIT`、摸打/副露/和牌事件，以及既有 `D/N/REACH` 操作。GOK、STARTREADY、NEXTREADY 是幂等准备屏障；READYACK 确认提交，等待其他玩家时不再触发客户端动作超时。
+立直开桌顺序为 `GO` → `GOK` → `UN` + `TAIKYOKU` → `NEXTREADY` → `INIT`，随后摸打/副露/立直/结算，终局 `PROF` 后客户端发 `BYE`。`GOK`、`NEXTREADY` 是幂等准备屏障；`READYACK` 确认提交。
 
 `READYACK table/kind` 的 kind 对应原准备命令。`GOK` 和 `STARTREADY` 的回执不得清除 VSTATE 已授予的动作；`NEXTREADY` 的回执只解除正在等待该回执的次局提交，不得清除更新的动作快照。
 
@@ -67,6 +93,10 @@ NoName 的 `token` 只是续接访客会话的提示：令牌有效时恢复原�
 
 `phase="exchange"` 等待换三张，`missing` 等待定缺，`turn` 为摸打阶段，`claims` 等待响应，`ended` 等待 NEXTREADY，`complete` 可返回大厅。血战和牌后 `retired0..3="1"` 标记本手退场，其 `actions` 为空；尚有两家以上未和时继续对局，三家和完即进入 ended/complete。`exchange_direction` 为 clockwise/counterclockwise/opposite/none，按八局局序确定。
 
-`CLOCK ms/base_ms` 为剩余动作时间；`PAUSED`、`RESTORE`、`RESTORED`、`READYREQUEST` 用于恢复。`EXIT table` 和 `EXITVOTE table/id/yes` 用于退出；通过后收到 `TABLEEND reason="exit"`。
+`CLOCK ms/base_ms` 为剩余动作时间；`PAUSED` 表示断线暂停。立直恢复使用 `SAIKAI`/`REINIT`；四川与国标仍使用 `RESTORE`/`RESTORED`。`EXIT table` 和 `EXITVOTE table/id/yes` 用于退出；通过后收到 `TABLEEND reason="exit"`。
+
+## 平台扩展标签
+
+官方未提供的能力继续使用同风格扁平标签：`SESSION`、`RESUME`、`RESUMEREJECTED`、`SWITCHPANEL`、`PANEL`、`LOGOUT`、`LOGGEDOUT`、`SETNAME`、`ROOM*`、`ROOMREAD`、`PAUSED`、`EXIT`/`EXITVOTE`/`TABLEEND`、`VGO`/`VSTATE`/`VACT`。
 
 `HEALTH` 可在登录前查询数量与就绪状态。`Z` 是心跳。`GETREPLAY table` 用于注册玩家下载已完成的立直 XML：REPLAYBEGIN、REPLAYCHUNK（小写十六进制 data、字节 offset）、REPLAYEND。四川与国标 JSON 记录在服务端 games 目录。

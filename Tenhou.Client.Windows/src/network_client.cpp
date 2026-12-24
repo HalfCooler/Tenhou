@@ -524,7 +524,7 @@ namespace tenhou {
         bool ScheduleReconnect() {
             const auto now = MonotonicMs();
             if (!reconnect_view) {
-                const bool startup_resume = options.platform_json && resuming && !options.resume_token.empty();
+                const bool startup_resume = options.native_service && resuming && !options.resume_token.empty();
                 const bool active_game = (session.snapshot.game.started || session.snapshot.variant_active) &&
                                          !session.snapshot.game.complete;
                 if (!startup_resume && !active_game) return false;
@@ -604,7 +604,7 @@ namespace tenhou {
             archive.Reset();
             session = {};
             options = request;
-            if (options.platform_json && !options.resume_token.empty()) resuming = true;
+            if (options.native_service && !options.resume_token.empty()) resuming = true;
             session.observe_games = options.observe_games;
             session.interactive_games = options.interactive_games;
             session.recover_games = options.recover_games;
@@ -752,7 +752,7 @@ namespace tenhou {
                 request.origin_lobby != options.origin_lobby)
                 throw std::runtime_error("Reconnect requires the same server and game mode");
             auto next = request;
-            if (next.platform_json) next.resume_token = options.resume_token;
+            if (next.native_service) next.resume_token = options.resume_token;
             Connect(next, true);
         }
 
@@ -760,27 +760,13 @@ namespace tenhou {
             if (session.snapshot.phase != LobbyPhase::Connecting) return;
             const auto messages = session.Connected(options.identity, options.gender, revision_floor);
             recovery_start = resuming ? MonotonicMs() : 0;
-            if (!options.platform_json && !options.auto_reconnect && !options.official) options.identity.clear();
+            if (!options.native_service && !options.auto_reconnect && !options.official) options.identity.clear();
             last_receive = last_heartbeat = MonotonicMs();
             Phase(LobbyPhase::AwaitHelo);
-            if (options.platform_json) {
-                session.snapshot.platform_json = session.snapshot.native_service = true;
-                std::map<std::string, std::string> fields{{"presentation", options.presentation ? "1" : "0"}};
-                if (resuming && !options.resume_token.empty()) {
-                    fields.emplace("resume_token", options.resume_token);
-                    QueuePlatform({"ResumeSession", std::move(fields)});
-                } else {
-                    fields.emplace("sx", std::string(1, options.gender));
-                    if (options.identity == "NoName") {
-                        if (ValidResumeToken(native_token)) fields.emplace("token", native_token);
-                        QueuePlatform({"LoginAsGuest", std::move(fields)});
-                    } else {
-                        fields.emplace("account", options.identity);
-                        fields.emplace("password", options.password);
-                        if (options.register_account) fields.emplace("nickname", options.nickname);
-                        QueuePlatform({options.register_account ? "RegisterAccount" : "LoginWithPassword", std::move(fields)});
-                    }
-                }
+            if (options.native_service && resuming && ValidResumeToken(options.resume_token)) {
+                session.snapshot.native_service = true;
+                Queue("<RESUME token=\"" + options.resume_token + "\" presentation=\"" +
+                      (options.presentation ? "1" : "0") + "\" />");
                 return;
             }
             // Origin tenhou.exe.c:62067 transmits <Z /> immediately on FD_CONNECT before <HELO .../>.
@@ -790,19 +776,8 @@ namespace tenhou {
 
         void Queue(const std::string &message) {
             if (!worker) throw TransportFailure("Cannot send without active connection");
-            if (options.platform_json && !message.empty() && message.front() == '{') {
-                Enqueue(FramePlatformJson(message), "StructuredPlatform", false);
-                return;
-            }
-            std::string wire = message;
             const auto tag = ParseNetworkMessage(message).tag;
-            if (session.snapshot.native_service && (tag == "D" || tag == "N" || tag == "REACH"))
-                wire.insert(wire.rfind('/'), " window=\"" + std::to_string(session.snapshot.native_window) + "\" ");
-            if (options.platform_json) {
-                QueuePlatform(PlatformCommand(ParseNetworkMessage(wire)));
-                return;
-            }
-            Enqueue(wire, tag, true);
+            Enqueue(message, tag, true);
         }
 
         void QueuePlatform(const NetworkMessage &message) {
@@ -820,7 +795,7 @@ namespace tenhou {
             log("NETWORK send tag=" + tag);
         }
 
-        bool PendingFrame() const { return options.platform_json ? platform_framer.pending() : framer.pending(); }
+        bool PendingFrame() const { return framer.pending(); }
 
         NetworkMessage ReceivePlatform(const std::string &text) {
             auto decoded = DecodePlatformPayload(text);
@@ -873,7 +848,7 @@ namespace tenhou {
 
         void ProcessBytes(const std::string &bytes, const std::uint64_t ev_gen) {
             const bool was_pending = PendingFrame();
-            const auto messages = options.platform_json ? platform_framer.Feed(bytes) : framer.Feed(bytes.data(), bytes.size());
+            const auto messages = framer.Feed(bytes.data(), bytes.size());
             if (PendingFrame()) {
                 if (!was_pending || !messages.empty()) frame_start = MonotonicMs();
             } else frame_start = 0;
@@ -881,9 +856,9 @@ namespace tenhou {
             bool close_after_owari = false;
             for (const auto &text : messages) {
                 const auto old_phase = session.snapshot.phase;
-                const auto message = options.platform_json ? ReceivePlatform(text) : ParseNetworkMessage(text, options.official);
+                const auto message = ParseNetworkMessage(text, options.official);
                 const auto old_err = session.snapshot.server_error_receipt;
-                const auto replies = message.structured ? session.ReceiveStructured(*message.structured) : session.Receive(message);
+                const auto replies = session.Receive(message);
                 if (session.snapshot.server_error_receipt != old_err)
                     session.snapshot.server_error_receipt = ++server_error_sequence;
                 if (options.official && message.tag == "HELO") {
@@ -912,16 +887,29 @@ namespace tenhou {
                     }
                     log("REPLAY STATUS " + session.snapshot.replay_status);
                 }
-                if ((message.tag == "PROF" || message.tag == "RESTORED" ||
-                     (message.structured && (message.structured->kind == TableEventKind::MatchEnded ||
-                                             (message.structured->kind == TableEventKind::MatchSnapshot &&
-                                              message.structured->snapshot && message.structured->snapshot->stage == "complete")))) &&
+                if ((message.tag == "PROF" || message.tag == "REINIT" || message.tag == "RESTORED") &&
                     archive.Request(session.snapshot, options.config_file)) {
                     session.snapshot.replay_status = archive.status();
                     Queue("<GETREPLAY table=\"" + session.snapshot.exit_table + "\"/>");
                 }
-                if (!options.platform_json && message.tag == "SESSION" && session.snapshot.native_service) {
+                if (message.tag == "RESUMEREJECTED") {
+                    const auto reason = message.attributes.count("reason") ? message.attributes.at("reason") : "";
+                    if (reason == "InvalidCredential") {
+                        RemovePlatformResume(options.config_file, options.resume_token);
+                        options.resume_token.clear();
+                        throw std::runtime_error("保存的第三方会话已失效，请重新登录");
+                    }
+                    if (reason == "SessionInUse") throw TransportFailure("上一次连接仍在线，正在重试再开");
+                    throw std::runtime_error("第三方服务拒绝再开");
+                }
+                if (message.tag == "SESSION" && session.snapshot.native_service) {
                     native_token = session.snapshot.native_token;
+                    if (message.attributes.count("resume_token") && ValidResumeToken(message.attributes.at("resume_token"))) {
+                        options.resume_token = message.attributes.at("resume_token");
+                        if (!options.config_file.empty())
+                            SavePlatformResume(options.config_file,
+                                {options.host, options.identity, options.resume_token, options.port});
+                    }
                     options.password.clear();
                     if (!options.session_file.empty()) {
                         std::filesystem::create_directories(options.session_file.parent_path());
@@ -944,25 +932,18 @@ namespace tenhou {
                         }
                     }
                 }
-                if (message.tag == "GO" || message.tag == "REINIT" ||
-                    (message.structured && (message.structured->kind == TableEventKind::MatchAssigned ||
-                                            message.structured->kind == TableEventKind::MatchSnapshot)))
+                if (message.tag == "GO" || message.tag == "REINIT")
                     local_prepare = false;
                 if (message.tag == "PREPARE") local_prepare = true;
                 if (message.tag == "START") local_prepare = false;
-                const bool structured_intro = message.structured && options.presentation && !replies.empty() &&
-                    (message.structured->kind == TableEventKind::MatchIntroStarted ||
-                     (message.structured->kind == TableEventKind::MatchSnapshot &&
-                      message.structured->snapshot && message.structured->snapshot->stage == "intro"));
-                const bool official_intro = options.official && options.presentation &&
+                const bool official_intro = (options.official || options.native_service) && options.presentation &&
                                             message.tag == "TAIKYOKU" && !replies.empty();
-                if (official_intro || structured_intro) local_prepare = true;
-                if (options.official && session.snapshot.recovering && !recovery_start)
+                if (official_intro) local_prepare = true;
+                if ((options.official || options.native_service) && session.snapshot.recovering && !recovery_start)
                     recovery_start = MonotonicMs();
-                if (!session.snapshot.recovering && ((message.tag == "REINIT" && !session.snapshot.native_service) ||
+                if (!session.snapshot.recovering && (message.tag == "REINIT" ||
                     message.tag == "RESTORED" ||
-                    (message.structured && message.structured->kind == TableEventKind::MatchSnapshot) ||
-                    (options.official && message.tag == "INIT") ||
+                    ((options.official || options.native_service) && message.tag == "INIT") ||
                     (message.tag == "CHAT" && session.snapshot.origin_lobby) ||
                     (message.tag == "LN" && session.snapshot.phase == LobbyPhase::Lobby))) {
                     resuming = false;
@@ -972,12 +953,12 @@ namespace tenhou {
                 if (accepted_event && !reconnect_view) accepted_event(message, session.snapshot);
                 if (ev_gen != generation || !worker) return;
                 if (session.snapshot.actions.pending.empty() || session.snapshot.table_paused ||
-                    ((options.official || session.snapshot.structured_riichi) && local_prepare)) action_start = 0;
+                    ((options.official || options.native_service) && local_prepare)) action_start = 0;
                 else if (!action_start) action_start = MonotonicMs();
                 last_receive = MonotonicMs();
                 log("NETWORK recv tag=" + message.tag);
                 if (old_phase != session.snapshot.phase) Phase(session.snapshot.phase);
-                if (!official_intro && !structured_intro) for (const auto &reply : replies) Queue(reply);
+                if (!official_intro) for (const auto &reply : replies) Queue(reply);
                 // Opt in only to the identified local rules service. The
                 // original remote protocol and its GOK handshake stay intact.
                 if (message.tag == "HELO" && message.attributes.count("uname") &&
@@ -1158,7 +1139,7 @@ namespace tenhou {
         options.identity = saved->identity;
         options.resume_token = saved->token;
         options.config_file = config_file;
-        options.platform_json = options.native_service = options.origin_lobby = true;
+        options.native_service = options.origin_lobby = true;
         options.interactive_games = options.match_games = options.recover_games = options.auto_reconnect =
             options.presentation = true;
         return options;
@@ -1168,7 +1149,7 @@ namespace tenhou {
 
     bool NetworkClient::Logout() const {
         auto &snapshot = impl_->session.snapshot;
-        if (!snapshot.platform_json || !impl_->Active() || snapshot.game.started || snapshot.recovering) return false;
+        if (!snapshot.native_service || snapshot.official || !impl_->Active() || snapshot.game.started || snapshot.recovering) return false;
         if (snapshot.native_pending == "logout") return true;
         snapshot.native_pending = "logout";
         impl_->SendLobbyReplies({"<LOGOUT />"});
@@ -1177,7 +1158,7 @@ namespace tenhou {
 
     void NetworkClient::SwitchLobbyPanel(const bool practice) const {
         auto &snapshot = impl_->session.snapshot;
-        if (!snapshot.platform_json || snapshot.phase != LobbyPhase::Lobby || !snapshot.native_pending.empty() ||
+        if (!snapshot.native_service || snapshot.official || snapshot.phase != LobbyPhase::Lobby || !snapshot.native_pending.empty() ||
             !snapshot.origin_pending.empty() || snapshot.recovering) return;
         snapshot.native_pending = "panel";
         impl_->SendLobbyReplies({practice ? "<SWITCHPANEL panel=\"practice\" />" : "<SWITCHPANEL panel=\"ranked\" />"});
@@ -1197,7 +1178,7 @@ namespace tenhou {
 
     void NetworkClient::SubmitOriginLobby(const std::string &command, const std::string &value) const
     {
-        if (impl_->session.snapshot.platform_json && !impl_->session.snapshot.native_pending.empty()) return;
+        if (impl_->session.snapshot.native_service && !impl_->session.snapshot.native_pending.empty()) return;
         impl_->SendLobbyReplies(impl_->session.SubmitOriginLobby(command, value));
     }
 
@@ -1219,12 +1200,9 @@ namespace tenhou {
     {
         if (impl_->local_prepare && impl_->Active()) {
             impl_->local_prepare = false;
-            if (impl_->options.official || impl_->session.snapshot.structured_riichi) impl_->action_start = MonotonicMs();
+            if (impl_->options.official || impl_->options.native_service) impl_->action_start = MonotonicMs();
             try {
-                if (impl_->session.snapshot.structured_riichi)
-                    impl_->Queue(EncodePlatformBarrier("AcknowledgeMatchIntro", impl_->session.snapshot.exit_table));
-                else
-                    impl_->Queue(impl_->options.official ? "<NEXTREADY />" : "<STARTREADY />");
+                impl_->Queue((impl_->options.official || impl_->options.native_service) ? "<NEXTREADY />" : "<STARTREADY />");
             }
             catch (const TransportFailure &error) { impl_->Error(error.what(), true); }
         }

@@ -100,11 +100,6 @@ int main(int argc, char **argv) {
                 };
                 const auto best = std::min_element(choices.begin(), choices.end(), [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
                 auto replies = session.SubmitAction(s.actions.revision, static_cast<std::size_t>(best - choices.begin()));
-                for (auto &reply: replies) {
-                    const auto tag = tenhou::ParseNetworkMessage(reply).tag;
-                    if (tag == "D" || tag == "N" || tag == "REACH")
-                        reply.insert(reply.find('>') - (reply[reply.find('>') - 1] == '/' ? 1 : 0), " window=\"" + std::to_string(s.native_window) + "\"");
-                }
                 send(replies); ++actions;
                 if (actions > 10000) throw std::runtime_error("Too many actions");
             }

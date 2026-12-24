@@ -78,9 +78,22 @@ public sealed class RiichiPresentation : IMatchPresentation
     {
         ["type"] = DisplayFlags.ToString(CultureInfo.InvariantCulture), ["open_hands"] = options.OpenHands ? "1" : "0",
         ["red_tiles"] = string.Join(',', options.RedTiles), ["room_length"] = options.Length,
-        ["local_time"] = (options.Time.Split('+').Sum(int.Parse) * 1000).ToString(CultureInfo.InvariantCulture)
+        ["local_time"] = (options.Time.Split('+').Sum(int.Parse) * 1000).ToString(CultureInfo.InvariantCulture),
+        ["csrule"] = CsRule(options)
     };
-    public string Project(MatchEvent e, int viewer, int window) => Wire.Project(e, viewer, options.OpenHands, window);
+    private static string CsRule(RiichiOptions options)
+    {
+        int total = options.Time.Split('+').Sum(int.Parse), bas = options.Fast ? 3 : 5;
+        int[] rule = new int[45];
+        foreach (int index in new[] { 36, 39, 42 }) { rule[index] = bas; rule[index + 1] = Math.Max(0, total - bas); }
+        return string.Join(',', rule);
+    }
+    public string Project(MatchEvent e, int viewer, int window)
+    {
+        WireMessage message = Wire.ProjectMessage(e, viewer, options.OpenHands, window);
+        message.Attributes.Remove("window");
+        return Wire.Encode(message);
+    }
     public MatchAction Decode(WireMessage message, IReadOnlyList<MatchAction> actions, int declared) => Wire.Decode(message, actions, declared);
     public string Replay(IMatch match, string[] names)
     {

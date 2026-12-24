@@ -67,10 +67,7 @@ namespace tenhou {
                     options.service_lobby = true;
                     continue;
                 }
-                if (name == L"--legacy-service") {
-                    options.legacy_service = true;
-                    continue;
-                }
+                if (name == L"--legacy-service") continue;
                 if (name == L"--official-auto-login") {
                     options.official_auto_login = true;
                     continue;
@@ -331,10 +328,11 @@ namespace tenhou {
                 PostMessageW(window_, WM_APP + 28, 0, 0);
             }
             if (view_ != "welcome") return;
-            const bool ready = s.platform_json ? (!s.recovering && (s.phase == LobbyPhase::Lobby ||
-                s.phase == LobbyPhase::Game || s.phase == LobbyPhase::MatchComplete)) :
-                (s.phase == LobbyPhase::Lobby || (s.phase == LobbyPhase::AwaitRecovery && s.game.started) ||
-                 s.phase == LobbyPhase::Game);
+            const bool ready = s.native_service && !s.official
+                ? (!s.recovering && (s.phase == LobbyPhase::Lobby || s.phase == LobbyPhase::Game ||
+                                     s.phase == LobbyPhase::MatchComplete))
+                : (s.phase == LobbyPhase::Lobby || (s.phase == LobbyPhase::AwaitRecovery && s.game.started) ||
+                   s.phase == LobbyPhase::Game);
             if ((s.native_service || s.official) && ready) {
                 welcome_->ClearPassword();
                 welcome_->SetLoginState(false, L"服务已确认登录");
@@ -374,7 +372,7 @@ namespace tenhou {
         UpdateWindow(window_);
         if (view_ == "welcome" && options_.official_auto_login) {
             Login(false);
-        } else if (view_ == "welcome" && !options_.legacy_service) {
+        } else if (view_ == "welcome") {
             if (const auto saved = SavedPlatformConnection(config_path_)) {
                 welcome_->SetLoginState(true, L"正在恢复上一次第三方会话...");
                 lobby_->Login(*saved);
@@ -645,8 +643,7 @@ namespace tenhou {
         connection.register_account = register_account;
         connection.config_file = config_path_;
         connection.native_service = !connection.official;
-        connection.platform_json = connection.native_service && !options_.legacy_service;
-        connection.origin_lobby = connection.official || connection.platform_json || options_.service_lobby;
+        connection.origin_lobby = connection.official || connection.native_service || options_.service_lobby;
         connection.interactive_games = true;
         connection.match_games = true;
         connection.recover_games = true;

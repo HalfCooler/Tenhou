@@ -55,20 +55,18 @@ namespace {
         using namespace tenhou;
         const auto log = [](const std::string &message) { std::cout << message << '\n'; };
         const auto observer = [](const LobbySnapshot &) {};
-        bool saw_structured = false;
         const auto event_observer = [&](const NetworkMessage &message, const LobbySnapshot &) {
-            if (message.structured) saw_structured = true;
-            if (message.tag == "PREPARE" || message.tag == "START" || message.tag == "INIT" || message.tag == "N")
-                throw std::runtime_error("Legacy XML game event seen on modern JSON connection: " + message.tag);
+            if (message.tag == "PREPARE" || message.tag == "START")
+                throw std::runtime_error("Legacy presentation barrier seen on XML connection: " + message.tag);
         };
         ConnectionOptions options;
         options.port = port;
-        options.identity = "platform_json_check";
+        options.identity = "platform_xml_check";
         options.password = "fixture-testing-password";
-        options.nickname = "JSON check";
+        options.nickname = "XML check";
         options.config_file = config;
         options.register_account = true;
-        options.platform_json = options.native_service = options.origin_lobby = true;
+        options.native_service = options.origin_lobby = true;
         options.interactive_games = options.match_games = options.recover_games = true;
         std::string table;
         {
@@ -89,20 +87,18 @@ namespace {
                   "Return to practice");
 
             if (!hold_for_application) {
-                // Full 3-player structured match from entry to return-to-lobby.
                 client.SubmitLobby(client.snapshot().lobby_revision, "match", 103);
-                Until(client, [](const auto &s) { return s.structured_riichi && s.game.initialized && !s.actions.choices.empty(); },
+                Until(client, [](const auto &s) { return s.game.initialized && !s.actions.choices.empty(); },
                       "3-player riichi start");
                 Check(SeatCount(client.snapshot().game.seat_mask) == 3, "Expected 3 active seats in sanma");
                 PlayToComplete(client, "3-player full match");
                 client.SubmitLobby(client.snapshot().lobby_revision, "return");
-                Until(client, [](const auto &s) { return s.phase == LobbyPhase::Lobby && !s.game.started && !s.structured_riichi; },
+                Until(client, [](const auto &s) { return s.phase == LobbyPhase::Lobby && !s.game.started; },
                       "3-player return to lobby");
             }
 
-            // 4-player structured match: discard then disconnect for resume test.
             client.SubmitLobby(client.snapshot().lobby_revision, "match", 101);
-            Until(client, [](const auto &s) { return s.structured_riichi && s.game.initialized && !s.actions.choices.empty(); },
+            Until(client, [](const auto &s) { return s.game.initialized && !s.actions.choices.empty(); },
                   "4-player riichi start");
             Check(SeatCount(client.snapshot().game.seat_mask) == 4, "Expected 4 active seats in yonma");
             table = client.snapshot().exit_table;
@@ -114,7 +110,6 @@ namespace {
             Until(client, [](const auto &s) { return !s.game.players[0].discards.empty(); },
                   "Discard result");
         }
-        // The saved endpoint must win even when the welcome preferences select official and point elsewhere.
         std::ofstream(config) << "[REBUILD]\nOfficialServer=1\nNativeHost=192.0.2.1\nNativePort=2\nWelcomeName=OtherUser\n";
         const auto saved = SavedPlatformConnection(config);
         Check(saved && saved->host == "127.0.0.1" && saved->port == port && saved->identity == options.identity &&
@@ -125,14 +120,13 @@ namespace {
         resume_opts.presentation = false;
         resumed.Connect(resume_opts);
         Until(resumed, [&](const auto &s) {
-            return s.phase == LobbyPhase::Game && !s.recovering && s.structured_riichi &&
+            return s.phase == LobbyPhase::Game && !s.recovering &&
                    s.game.initialized && s.exit_table == table && !s.game.players[0].discards.empty();
-        }, "Restored original table via MatchSnapshot");
+        }, "Restored original table via REINIT");
         PlayToComplete(resumed, "4-player resumed full match");
         resumed.SubmitLobby(resumed.snapshot().lobby_revision, "return");
-        Until(resumed, [](const auto &s) { return s.phase == LobbyPhase::Lobby && !s.game.started && !s.structured_riichi; },
+        Until(resumed, [](const auto &s) { return s.phase == LobbyPhase::Lobby && !s.game.started; },
               "4-player return to lobby");
-        Check(saw_structured, "Expected structured table events");
     }
 }
 
@@ -141,14 +135,9 @@ int main(const int argc, char **argv) {
         Check(argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--leave-active"), "Expected PORT CONFIG_DIRECTORY");
         const auto dir = std::filesystem::absolute(argv[2]);
         std::filesystem::create_directories(dir);
-        const auto encoded = tenhou::EncodePlatformFrame({"Heartbeat", {}});
-        tenhou::PlatformFramer framer;
-        Check(framer.Feed(encoded.substr(0, 2)).empty() && framer.pending(), "Split length not retained");
-        const auto decoded = framer.Feed(encoded.substr(2) + encoded);
-        Check(decoded.size() == 2 && !framer.pending(), "Coalesced messages not decoded");
-        Check(tenhou::DecodePlatformFrame(decoded.front()).tag == "Heartbeat", "Invalid frame round trip");
+        Check(tenhou::ValidResumeToken(std::string(64, 'a')), "Resume token alphabet");
         CheckConnection(static_cast<unsigned>(std::stoul(argv[1])), dir / "config.ini", argc == 4);
-        std::cout << "PASS JSON lobby switching, friend room, practice, discard and saved endpoint\n";
+        std::cout << "PASS XML lobby switching, friend room, practice, discard and saved endpoint\n";
         return 0;
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

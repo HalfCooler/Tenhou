@@ -21,7 +21,7 @@
 | [Tenhou.Server](docs/Tenhou.Server/README.md) | .NET 11 / C# 15 服务端 | .NET 11 | `build/Tenhou.Server/` |
 | [Tenhou.Server.Tests](docs/Tenhou.Server/TESTS.md) | 规则、计分、TCP 集成与恢复测试 | .NET 11 | `build/Tenhou.Server.Tests/` |
 
-服务端设计见 [规则](docs/Tenhou.Server/RULES.md)、[协议](docs/Tenhou.Server/PROTOCOL.md)、[架构](docs/Tenhou.Server/ARCHITECTURE.md)。
+服务端设计见 [规则](docs/Tenhou.Server/RULES.md)、[协议](docs/Tenhou.Server/PROTOCOL.md)、[架构](docs/Tenhou.Server/ARCHITECTURE.md)。官方客户端、Windows 第三方入口与 Desktop 4K 共用原版 XML 对局语义。
 
 ## 构建
 
