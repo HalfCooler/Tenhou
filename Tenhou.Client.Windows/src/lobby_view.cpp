@@ -343,13 +343,7 @@ namespace tenhou {
         matching_ = std::make_unique<MatchmakingView>(window_, log_);
         client_ = std::make_unique<NetworkClient>([this](const LobbySnapshot &snapshot) { Update(snapshot); }, log_,
                                                   [this](const NetworkMessage &message, const LobbySnapshot &snapshot) { OnGameEvent(message, snapshot); });
-        matching_->Bind([this](const std::string &command, const unsigned value,
-                               const std::map<std::string, std::string> &settings) {
-            if (command == "match" || command == "cancel")
-                client_->SubmitLobby(client_->snapshot().lobby_revision, command, value);
-             else if (command == "ranked-panel") client_->SwitchLobbyPanel(false);
-             else client_->NativeRequest(command, value, settings);
-        });
+        matching_->Bind([this](const std::string &, const unsigned, const std::map<std::string, std::string> &) {});
         Update(Snapshot());
         Arrange();
     }
@@ -379,7 +373,7 @@ namespace tenhou {
                         if (!client_->Logout()) PostMessageW(parent_, kMsgReturnToWelcome, 0, 0);
                         break;
                     case OfflineLobbyView::Action::RoomConfirmed: UpdateLobbyMusic(); break;
-                    case OfflineLobbyView::Action::PracticeAndFriendRooms: client_->SwitchLobbyPanel(true); break;
+                    case OfflineLobbyView::Action::PracticeAndFriendRooms: break;
                 }
             }, log_, [this](const std::string &command, const std::string &value) {
                 client_->SubmitOriginLobby(command, value);
@@ -480,7 +474,7 @@ namespace tenhou {
         const bool lobby_ready = session.phase == LobbyPhase::Lobby || session.phase == LobbyPhase::Matching ||
                                  session.phase == LobbyPhase::Cancelling || session.phase == LobbyPhase::ChangingLobby;
         matching_->Move(r);
-        matching_->Show(!game && !service && (!session.official || session.phase == LobbyPhase::Error));
+        matching_->Show(false);
         if (service_lobby_) service_lobby_->Show(service && !session.game.started && !session.recovering &&
                                                  lobby_ready && IsWindowVisible(window_));
         const auto board = BoardBounds();

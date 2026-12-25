@@ -2,6 +2,7 @@
 #include <cstring>
 #include <cwctype>
 #include "welcome_view.hpp"
+#include "local_credentials.hpp"
 #include "table_view.hpp"
 #include "lobby_view.hpp"
 #include "offline_lobby_view.hpp"
@@ -67,7 +68,6 @@ namespace tenhou {
                     options.service_lobby = true;
                     continue;
                 }
-                if (name == L"--legacy-service") continue;
                 if (name == L"--official-auto-login") {
                     options.official_auto_login = true;
                     continue;
@@ -372,10 +372,11 @@ namespace tenhou {
         UpdateWindow(window_);
         if (view_ == "welcome" && options_.official_auto_login) {
             Login(false);
-        } else if (view_ == "welcome") {
-            if (const auto saved = SavedPlatformConnection(config_path_)) {
-                welcome_->SetLoginState(true, L"正在恢复上一次第三方会话...");
-                lobby_->Login(*saved);
+        } else if (view_ == "welcome" && !welcome_->OfficialServer()) {
+            // Reopen restores the last self-hosted ID for this host/port. It does not auto-resume a platform token
+            // and does not read official recovery records.
+            if (const auto saved = SavedLocalConnection(config_path_, WideToUtf8(welcome_->Host()), welcome_->Port(), false)) {
+                Log("LOGIN restored local id for " + saved->host + ":" + std::to_string(saved->port));
             }
         }
         MSG message{};
@@ -626,6 +627,11 @@ namespace tenhou {
             welcome_->SetLoginState(false, L"请输入 19 位天凤官方 ID 或 NoName");
             return;
         }
+        if (!connection.official && !ValidOriginLoginId(WideToUtf8(welcome_->Identity()))) {
+            welcome_->SetLoginState(false, L"请输入 19 位本地登录 ID 或 NoName");
+            return;
+        }
+        // Address selection stays separate from protocol: official target vs welcome host/port.
         connection.host = connection.official
                               ? (options_.official_host.empty() ? "b.tenhou.net" : options_.official_host)
                               : WideToUtf8(welcome_->Host());
@@ -638,12 +644,13 @@ namespace tenhou {
         }
         connection.identity = WideToUtf8(connection.official ? welcome_->OfficialIdentity() : welcome_->Identity());
         connection.gender = welcome_->Gender();
-        connection.password = WideToUtf8(welcome_->Password());
-        connection.nickname = WideToUtf8(welcome_->Nickname());
-        connection.register_account = register_account;
+        connection.password.clear();
+        connection.nickname.clear();
+        connection.register_account = false;
+        (void) register_account;
         connection.config_file = config_path_;
         connection.native_service = !connection.official;
-        connection.origin_lobby = connection.official || connection.native_service || options_.service_lobby;
+        connection.origin_lobby = true;
         connection.interactive_games = true;
         connection.match_games = true;
         connection.recover_games = true;

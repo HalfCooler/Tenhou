@@ -3,7 +3,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "network_client.hpp"
-#include "platform_wire.hpp"
+#include "local_credentials.hpp"
 #include "ini_store.hpp"
 #include "monotonic_clock.hpp"
 #include "replay_archive.hpp"
@@ -163,7 +163,7 @@ namespace tenhou {
                 }
             }
 
-            void Enqueue(const std::string &wire, const bool nul_terminated) {
+            void Enqueue(const std::string &wire) {
                 {
                     std::lock_guard lock(out_mutex);
                     if (outgoing.size() - sent_offset + wire.size() + 1 > kMaxSendQueueBytes)
@@ -173,7 +173,7 @@ namespace tenhou {
                         sent_offset = 0;
                     }
                     outgoing += wire;
-                    if (nul_terminated) outgoing += '\0';
+                    outgoing += '\0';
                 }
                 Wake();
             }
@@ -438,7 +438,6 @@ namespace tenhou {
         LobbySession session;
         ConnectionOptions options;
         NetworkFramer framer;
-        PlatformFramer platform_framer;
         ReplayArchive archive;
 
         HWND notify_window = nullptr;
@@ -503,7 +502,6 @@ namespace tenhou {
             }
             has_pending_send = false;
             framer = {};
-            platform_framer = {};
             frame_start = 0;
             send_start = 0;
             local_prepare = false;
@@ -524,10 +522,9 @@ namespace tenhou {
         bool ScheduleReconnect() {
             const auto now = MonotonicMs();
             if (!reconnect_view) {
-                const bool startup_resume = options.native_service && resuming && !options.resume_token.empty();
                 const bool active_game = (session.snapshot.game.started || session.snapshot.variant_active) &&
                                          !session.snapshot.game.complete;
-                if (!startup_resume && !active_game) return false;
+                if (!active_game) return false;
                 reconnect_view = session.snapshot;
                 reconnect_view->recovering = reconnect_view->silent_recovery = true;
                 reconnect_view->actions.choices.clear();
@@ -604,7 +601,6 @@ namespace tenhou {
             archive.Reset();
             session = {};
             options = request;
-            if (options.native_service && !options.resume_token.empty()) resuming = true;
             session.observe_games = options.observe_games;
             session.interactive_games = options.interactive_games;
             session.recover_games = options.recover_games;
@@ -613,31 +609,25 @@ namespace tenhou {
             session.require_native = options.native_service;
             session.official = options.official;
             session.snapshot.official = options.official;
+            session.snapshot.native_service = options.native_service && !options.official;
             session.silent_recovery = resume;
-            session.origin_lobby = options.origin_lobby;
+            session.origin_lobby = options.origin_lobby || options.native_service || options.official;
             session.presentation = options.presentation;
             session.native_gender = options.gender;
             session.native_password = options.password;
             session.native_nickname = options.nickname;
             session.native_register = options.register_account && !resume;
-            if (options.official) {
+            if (options.official || options.native_service) {
                 const auto type = ReadIniInt(options.config_file, "REBUILD", "ProfileMonthly",
                                              static_cast<int>(kDefaultMonthlyProfile));
                 if (ValidMonthlyProfile(static_cast<unsigned>(type)))
                     session.preferred_monthly_profile = static_cast<unsigned>(type);
             }
             try {
-                if (options.native_service && native_token.empty() && options.resume_token.empty() && !options.session_file.empty() &&
-                    std::filesystem::exists(options.session_file)) {
-                    std::ifstream file(options.session_file, std::ios::binary);
-                    native_token.assign(std::istreambuf_iterator(file), {});
-                    if (native_token.size() != 64 || !std::all_of(native_token.begin(), native_token.end(),
-                        [](const char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
-                        native_token.clear(); // A damaged recovery hint must not block login.
-                }
-                if (options.official && !resume && !options.session_file.empty()) {
+                if ((options.official || options.native_service) && !resume && !options.session_file.empty()) {
                     const bool same_process = !official_game_id.empty();
-                    official_game_id = ReadIniString(options.config_file, "OfficialRecovery",
+                    official_game_id = ReadIniString(options.config_file,
+                                                     options.official ? "OfficialRecovery" : "LocalRecovery",
                                                      PathToUtf8(options.session_file.filename()));
                     if (!ValidGameId(official_game_id)) official_game_id.clear();
                     resuming = resume = !official_game_id.empty();
@@ -694,8 +684,9 @@ namespace tenhou {
             if (options.session_file.empty()) return;
             const auto key = PathToUtf8(options.session_file.filename());
             try {
-                if (official_game_id.empty()) WriteIniString(options.config_file, "OfficialRecovery", key, std::nullopt);
-                else WriteIniString(options.config_file, "OfficialRecovery", key, official_game_id);
+                const auto section = options.official ? "OfficialRecovery" : "LocalRecovery";
+                if (official_game_id.empty()) WriteIniString(options.config_file, section, key, std::nullopt);
+                else WriteIniString(options.config_file, section, key, official_game_id);
             } catch (...) {
                 log("NETWORK unable to save official recovery hint");
             }
@@ -751,9 +742,7 @@ namespace tenhou {
                 request.interactive_games != options.interactive_games || request.match_games != options.match_games ||
                 request.origin_lobby != options.origin_lobby)
                 throw std::runtime_error("Reconnect requires the same server and game mode");
-            auto next = request;
-            if (next.native_service) next.resume_token = options.resume_token;
-            Connect(next, true);
+            Connect(request, true);
         }
 
         void Connected() {
@@ -763,88 +752,29 @@ namespace tenhou {
             if (!options.native_service && !options.auto_reconnect && !options.official) options.identity.clear();
             last_receive = last_heartbeat = MonotonicMs();
             Phase(LobbyPhase::AwaitHelo);
-            if (options.native_service && resuming && ValidResumeToken(options.resume_token)) {
-                session.snapshot.native_service = true;
-                Queue("<RESUME token=\"" + options.resume_token + "\" presentation=\"" +
-                      (options.presentation ? "1" : "0") + "\" />");
-                return;
-            }
             // Origin tenhou.exe.c:62067 transmits <Z /> immediately on FD_CONNECT before <HELO .../>.
-            if (options.official) Queue("<Z />");
+            if (options.official || options.native_service) Queue("<Z />");
             for (const auto &message : messages) Queue(message);
         }
 
         void Queue(const std::string &message) {
             if (!worker) throw TransportFailure("Cannot send without active connection");
             const auto tag = ParseNetworkMessage(message).tag;
-            Enqueue(message, tag, true);
+            Enqueue(message, tag);
         }
 
-        void QueuePlatform(const NetworkMessage &message) {
-            Enqueue(EncodePlatformFrame(message), message.tag, false);
-        }
-
-        void Enqueue(const std::string &wire, const std::string &tag, const bool nul_terminated) {
+        void Enqueue(const std::string &wire, const std::string &tag) {
             if (!worker) throw TransportFailure("Cannot send without active connection");
             if (!has_pending_send) {
                 send_start = MonotonicMs();
                 has_pending_send = true;
             }
-            worker->Enqueue(wire, nul_terminated);
+            worker->Enqueue(wire);
             ++session.snapshot.sent;
             log("NETWORK send tag=" + tag);
         }
 
         bool PendingFrame() const { return framer.pending(); }
-
-        NetworkMessage ReceivePlatform(const std::string &text) {
-            auto decoded = DecodePlatformPayload(text);
-            if (decoded.table_event) {
-                auto ev = std::make_shared<TableEvent>(std::move(*decoded.table_event));
-                return {ev->type, {}, std::move(ev)};
-            }
-            auto &msg = decoded.message;
-            if (msg.tag == "SessionResumeRejected") {
-                const auto reason = msg.attributes.at("reason");
-                if (reason == "InvalidCredential") {
-                    RemovePlatformResume(options.config_file, options.resume_token);
-                    options.resume_token.clear();
-                    throw std::runtime_error("保存的第三方会话已失效，请重新登录");
-                }
-                if (reason == "SessionInUse") throw TransportFailure("上一次连接仍在线，正在重试再开");
-                throw std::runtime_error("第三方服务拒绝再开");
-            }
-            if (msg.tag == "SessionEstablished") {
-                const auto &token = msg.attributes.at("resume_token");
-                const auto &panel = msg.attributes.at("panel");
-                const auto &seated = msg.attributes.at("seated");
-                if (session.snapshot.phase != LobbyPhase::AwaitHelo || !ValidResumeToken(token) ||
-                    (panel != "ranked" && panel != "practice") || (seated != "0" && seated != "1"))
-                    throw std::runtime_error("Invalid platform session confirmation");
-                if (!options.config_file.empty())
-                    SavePlatformResume(options.config_file, {options.host, options.identity, token, options.port});
-                options.resume_token = token;
-                options.password.clear();
-                session.native_password.clear();
-                session.origin_lobby = panel == "ranked";
-                session.snapshot.phase = LobbyPhase::AwaitLobby;
-                session.snapshot.recovering = seated == "1";
-                session.resume_connection = session.snapshot.recovering;
-                if (session.snapshot.recovering && !recovery_start) recovery_start = MonotonicMs();
-                if (!session.snapshot.recovering) {
-                    resuming = false;
-                    recovery_start = 0;
-                    reconnect_view.reset();
-                }
-                return {"SESSION", {{"token", token}, {"rid", msg.attributes.at("request_cursor")}}};
-            }
-            if (msg.tag == "LoggedOut") {
-                RemovePlatformResume(options.config_file, options.resume_token);
-                options.resume_token.clear();
-                session.snapshot.native_pending.clear();
-            }
-            return PlatformEvent(std::move(msg));
-        }
 
         void ProcessBytes(const std::string &bytes, const std::uint64_t ev_gen) {
             const bool was_pending = PendingFrame();
@@ -861,18 +791,27 @@ namespace tenhou {
                 const auto replies = session.Receive(message);
                 if (session.snapshot.server_error_receipt != old_err)
                     session.snapshot.server_error_receipt = ++server_error_sequence;
-                if (options.official && message.tag == "HELO") {
+                if ((options.official || options.native_service) && message.tag == "HELO") {
                     if (!official_game_id.empty()) SaveOfficialGameId({});
                     resuming = false;
                     recovery_start = 0;
                     reconnect_view.reset();
+                    if (!options.config_file.empty() && !session.snapshot.identity.empty()) {
+                        try {
+                            SaveLocalLoginRecord(options.config_file,
+                                {options.host, session.snapshot.identity, options.port, options.official});
+                        } catch (...) {
+                            log("NETWORK unable to save local login record");
+                        }
+                    }
                 }
-                if (options.official && message.tag == "GO" && session.snapshot.game.started) {
+                if ((options.official || options.native_service) && message.tag == "GO" &&
+                    session.snapshot.game.started) {
                     if (const auto id = message.attributes.find("gpid"); id != message.attributes.end())
                         SaveOfficialGameId(id->second);
                 }
                 if (options.official && message.tag == "PROF") AccumulatePrivateProfile(message);
-                if (options.official && session.snapshot.game.complete) {
+                if ((options.official || options.native_service) && session.snapshot.game.complete) {
                     if (!official_game_id.empty()) SaveOfficialGameId({});
                     // Origin tenhou.exe.c:97928-97932 closes WC_CLIENT immediately on owari;
                     // END opens a fresh TCP connection to return to the lobby.
@@ -892,46 +831,8 @@ namespace tenhou {
                     session.snapshot.replay_status = archive.status();
                     Queue("<GETREPLAY table=\"" + session.snapshot.exit_table + "\"/>");
                 }
-                if (message.tag == "RESUMEREJECTED") {
-                    const auto reason = message.attributes.count("reason") ? message.attributes.at("reason") : "";
-                    if (reason == "InvalidCredential") {
-                        RemovePlatformResume(options.config_file, options.resume_token);
-                        options.resume_token.clear();
-                        throw std::runtime_error("保存的第三方会话已失效，请重新登录");
-                    }
-                    if (reason == "SessionInUse") throw TransportFailure("上一次连接仍在线，正在重试再开");
-                    throw std::runtime_error("第三方服务拒绝再开");
-                }
-                if (message.tag == "SESSION" && session.snapshot.native_service) {
-                    native_token = session.snapshot.native_token;
-                    if (message.attributes.count("resume_token") && ValidResumeToken(message.attributes.at("resume_token"))) {
-                        options.resume_token = message.attributes.at("resume_token");
-                        if (!options.config_file.empty())
-                            SavePlatformResume(options.config_file,
-                                {options.host, options.identity, options.resume_token, options.port});
-                    }
-                    options.password.clear();
-                    if (!options.session_file.empty()) {
-                        std::filesystem::create_directories(options.session_file.parent_path());
-                        auto temporary = options.session_file;
-                        temporary += L".tmp";
-                        {
-                            std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-                            if (!file) throw std::runtime_error("Cannot open platform session temporary file");
-                            file.write(native_token.data(), static_cast<std::streamsize>(native_token.size()));
-                            file.flush();
-                            if (!file) throw std::runtime_error("Cannot write platform session temporary file");
-                        }
-                        std::error_code ec;
-                        std::filesystem::rename(temporary, options.session_file, ec);
-                        if (ec) {
-                            std::filesystem::remove(options.session_file, ec);
-                            ec.clear();
-                            std::filesystem::rename(temporary, options.session_file, ec);
-                            if (ec) throw std::runtime_error("Cannot atomically save native guest session");
-                        }
-                    }
-                }
+                if (message.tag == "SESSION" || message.tag == "RESUMEREJECTED" || message.tag == "CAPS")
+                    throw std::runtime_error("Self-hosted login rejected platform session fallback");
                 if (message.tag == "GO" || message.tag == "REINIT")
                     local_prepare = false;
                 if (message.tag == "PREPARE") local_prepare = true;
@@ -1002,11 +903,13 @@ namespace tenhou {
             else if (!native_request_start) native_request_start = now;
             else if (now - native_request_start >= options.handshake_ms)
                 throw TransportFailure("Native room request confirmation timed out");
-            const bool official_saikai_wait = options.official && session.snapshot.game.started &&
+            const bool official_saikai_wait = (options.official || options.native_service) &&
+                                              session.snapshot.game.started &&
                                               phase == LobbyPhase::AwaitRecovery;
             const auto recovery_limit = official_saikai_wait ? options.idle_ms : options.handshake_ms;
             if (recovery_start && now - recovery_start >= recovery_limit) {
-                if (options.official && phase == LobbyPhase::Lobby && !session.snapshot.game.started) {
+                if ((options.official || options.native_service) && phase == LobbyPhase::Lobby &&
+                    !session.snapshot.game.started) {
                     SaveOfficialGameId({});
                     session.FinishOfficialRecovery();
                     reconnect_view.reset();
@@ -1037,7 +940,8 @@ namespace tenhou {
             if ((phase == LobbyPhase::AwaitHelo || phase == LobbyPhase::AwaitLobby || phase == LobbyPhase::AwaitRecovery
                  || established) && now - last_heartbeat >= options.heartbeat_ms) {
                 Queue("<Z />");
-                if (options.official && (phase == LobbyPhase::Lobby || phase == LobbyPhase::Matching))
+                if ((options.official || options.native_service) &&
+                    (phase == LobbyPhase::Lobby || phase == LobbyPhase::Matching))
                     Queue(session.OfficialProfilePoll());
                 last_heartbeat = now;
                 Notify();
@@ -1047,7 +951,8 @@ namespace tenhou {
         void SubmitLobby(const std::uint64_t revision, const std::string &command, const unsigned value) {
             if (reconnect_view) return;
             const auto phase = session.snapshot.phase;
-            if (options.official && command == "return" && phase == LobbyPhase::MatchComplete) {
+            if ((options.official || options.native_service) && command == "return" &&
+                phase == LobbyPhase::MatchComplete) {
                 (void) session.SubmitLobby(revision, command, value);
                 if (!official_game_id.empty()) SaveOfficialGameId({});
                 // Origin tenhou.exe.c:62821-62826 & 62067-62075: after owari closed WC_CLIENT,
@@ -1130,16 +1035,19 @@ namespace tenhou {
 
     NetworkClient::~NetworkClient() = default;
 
-    std::optional<ConnectionOptions> SavedPlatformConnection(const std::filesystem::path &config_file) {
-        const auto saved = ReadPlatformResume(config_file);
+    std::optional<ConnectionOptions> SavedLocalConnection(const std::filesystem::path &config_file,
+                                                         const std::string &host, const unsigned port,
+                                                         const bool official) {
+        const auto saved = FindLocalLoginRecord(config_file, host, port, official);
         if (!saved) return std::nullopt;
         ConnectionOptions options;
         options.host = saved->host;
         options.port = saved->port;
         options.identity = saved->identity;
-        options.resume_token = saved->token;
         options.config_file = config_file;
-        options.native_service = options.origin_lobby = true;
+        options.official = official;
+        options.native_service = !official;
+        options.origin_lobby = true;
         options.interactive_games = options.match_games = options.recover_games = options.auto_reconnect =
             options.presentation = true;
         return options;
@@ -1149,19 +1057,13 @@ namespace tenhou {
 
     bool NetworkClient::Logout() const {
         auto &snapshot = impl_->session.snapshot;
-        if (!snapshot.native_service || snapshot.official || !impl_->Active() || snapshot.game.started || snapshot.recovering) return false;
-        if (snapshot.native_pending == "logout") return true;
-        snapshot.native_pending = "logout";
-        impl_->SendLobbyReplies({"<LOGOUT />"});
-        return impl_->Active();
+        // Origin logout disconnects; platform LOGOUT is not used on the A02 login path.
+        (void) snapshot;
+        return false;
     }
 
     void NetworkClient::SwitchLobbyPanel(const bool practice) const {
-        auto &snapshot = impl_->session.snapshot;
-        if (!snapshot.native_service || snapshot.official || snapshot.phase != LobbyPhase::Lobby || !snapshot.native_pending.empty() ||
-            !snapshot.origin_pending.empty() || snapshot.recovering) return;
-        snapshot.native_pending = "panel";
-        impl_->SendLobbyReplies({practice ? "<SWITCHPANEL panel=\"practice\" />" : "<SWITCHPANEL panel=\"ranked\" />"});
+        (void) practice;
     }
     void NetworkClient::Disconnect() const { impl_->Disconnect(); }
     void NetworkClient::Reconnect(const ConnectionOptions &options) const { impl_->Reconnect(options); }
@@ -1211,7 +1113,7 @@ namespace tenhou {
     void NetworkClient::ExitGame(const int choice) const
     {
         const auto replies = impl_->session.ExitGame(choice);
-        if (impl_->options.official && !replies.empty()) {
+        if ((impl_->options.official || impl_->options.native_service) && !replies.empty()) {
             impl_->local_prepare = false;
             impl_->action_start = 0;
             if (!impl_->official_game_id.empty()) impl_->SaveOfficialGameId({});

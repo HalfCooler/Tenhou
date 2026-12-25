@@ -30,7 +30,6 @@ internal static class ResourceHost
         {
             app.MapGet("/", () => Results.Redirect("/4/"));
             app.MapGet("/play/", () => Results.Redirect("/4/"));
-            app.MapGet("/4/lan.js", () => Results.File(Path.Combine(root, "desktop", "lan.js"), "text/javascript"));
         }
         if (webSocket)
         {
@@ -99,8 +98,8 @@ internal static class ResourceHost
             var js = File.ReadAllText(Path.Combine(snapshot, "1141.js"));
             js = ReplaceChecked(js, "https://cdn.tenhou.net/", "/");
             js = ReplaceChecked(js, "https://tenhou.net/4/err.cgi", "/4/err.cgi");
-            html = ReplaceChecked(html, "<body>", "<body><script src='/4/lan.js'></script>");
-            js = ReplaceChecked(js, """g=ua(new WebSocket("wss://b-wk.mjv.jp"),""", "g=ua(new window.DesktopLan(),");
+            // Game frames use same-origin /4/game. Remaining official socket is the resource stream /ws.
+            js = ReplaceChecked(js, """g=ua(new WebSocket("wss://b-wk.mjv.jp"),""", """g=ua(new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/4/game"),""");
             js = ReplaceChecked(js, "\"wss://b-wk.mjv.jp\"", """(location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws" """);
             // Preserve the original display rectangle. Only the backing canvas and its packs use a supported size.
             js = ReplaceChecked(js, "var h=b/k,a=", $$"""
@@ -114,6 +113,8 @@ internal static class ResourceHost
             // A later animation callback can remove the sprite after Tb has batched its offset.
             js = ReplaceChecked(js, "b=b[5]||n.ra;", "b=b[5]||n.ra;if(!n.c)continue;");
             js = ReplaceChecked(js, "Nb.REINIT=Nb.INIT;", "Nb.REINIT=Nb.INIT;");
+            // 1141 sends raw <Z/> but has no inbound Z handler. Current server echoes Z.
+            js = ReplaceChecked(js, "Nb.KANSEN=Nb.SAIKAI=Nb.TAIKYOKU;", "Nb.KANSEN=Nb.SAIKAI=Nb.TAIKYOKU;Nb.Z=function(){return 1};");
             // The LAN sanma engine reserves eight replacement tiles, four more than 1141.
             js = ReplaceChecked(js, "122-e[0]-Mb.Ob", "122-e[0]-Mb.Ob-(U.a==1&&(U.I&t.l)?4:0)");
             // Match the resize handler when the view is smaller than the selected pack.

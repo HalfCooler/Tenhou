@@ -1,6 +1,5 @@
 #include "network_protocol_internal.hpp"
 #include "monotonic_clock.hpp"
-#include "platform_wire.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -283,7 +282,11 @@ namespace tenhou {
             auto counts = lobby.counts();
             const auto decode = [&](const char *key, auto &array) {
                 const auto value = Attribute(message, key);
-                const auto values = value.empty() ? std::vector<int>{} : DecodeLobbyNumbers(value);
+                std::vector<int> values;
+                if (!value.empty()) {
+                    values = official ? DecodeLobbyNumbers(value)
+                                      : DecimalList(value, array.size());
+                }
                 array.fill(0);
                 for (std::size_t i = 0; i < std::min(values.size(), array.size()); ++i)
                     array[i] = static_cast<unsigned>(std::max(values[i], 0));
@@ -295,8 +298,8 @@ namespace tenhou {
             if (snapshot.phase == LobbyPhase::AwaitLobby) snapshot.phase = LobbyPhase::Lobby;
             return true;
         }
-        if (message.tag == "CHAT" && message.attributes.count("lobby") && snapshot.origin_lobby &&
-            !game_.state.started) {
+        if (message.tag == "CHAT" && message.attributes.count("lobby") &&
+            snapshot.origin_lobby && !game_.state.started) {
             const auto room = LobbyNumber(Attribute(message, "lobby"));
             if (room) {
                 snapshot.origin_lobby->Enter(*room);
@@ -328,18 +331,10 @@ namespace tenhou {
         if (tag == "CHAT") {
             const auto room = LobbyNumber(id);
             if (!room || *room != id) Fail("Invalid self-hosted lobby identifier");
-            if (phase == LobbyPhase::AwaitLobby && origin_epoch_ == 0 && epoch == 1 && rid.empty()) {
+            // Origin login already entered L0000 from HELO/LN. Keep that profile if a later CHAT arrives.
+            if (!snapshot.origin_lobby)
                 snapshot.origin_lobby.emplace(ServiceProfile({"PROFILE", snapshot.profile}));
-                snapshot.recovering = Attribute(message, "seated") == "1";
-                if (!snapshot.recovering) resume_connection = false;
-            } else if (phase == LobbyPhase::ChangingLobby && receipt && epoch == origin_epoch_ + 1 &&
-                       id == snapshot.target_lobby) {
-                snapshot.target_lobby.clear();
-            } else if (phase == LobbyPhase::AwaitReturn && epoch == origin_epoch_ && id == snapshot.target_lobby && rid.empty()) {
-                ReturnToOriginLobby();
-            } else if (phase == LobbyPhase::Lobby && epoch == origin_epoch_ && id == snapshot.lobby && rid.empty()) {
-                return true;
-            } else return true;
+            if (phase == LobbyPhase::AwaitReturn && id == snapshot.target_lobby) ReturnToOriginLobby();
             auto profile = snapshot.origin_lobby->profile;
             snapshot.origin_lobby.emplace(std::move(profile));
             snapshot.origin_lobby->Enter(*room);
@@ -392,7 +387,7 @@ namespace tenhou {
     }
 
     std::vector<std::string> LobbySession::SubmitOriginLobby(const std::string &command, const std::string &value) {
-        if (official && command == "monthly-profile") {
+        if ((official || snapshot.native_service) && command == "monthly-profile") {
             const auto type = Integer(value);
             if (!ValidMonthlyProfile(type)) return {};
             preferred_monthly_profile = type;
@@ -402,15 +397,17 @@ namespace tenhou {
                 static_cast<int>(type) == official_profile_type_) return {};
             return {RequestOfficialProfile(static_cast<int>(type))};
         }
-        if (!snapshot.origin_lobby || !snapshot.origin_pending.empty() ||
+        if (!snapshot.origin_lobby ||
             (snapshot.phase != LobbyPhase::Lobby && snapshot.phase != LobbyPhase::Matching) || snapshot.recovering)
             return {};
         auto &lobby = *snapshot.origin_lobby;
-        if (official) {
+        // Self-hosted ranked entry uses the same origin JOIN/cancel/move wires as the official client.
+        if (official || snapshot.native_service) {
             if (command == "join") {
                 const auto type = Integer(value);
                 if ((type & 0x810) == 0x810 || lobby.contest() || lobby.Reserved(type)) return {};
-                const bool verified_practice = lobby.ranked() && (type == 1024 || type == 1552);
+                if (lobby.ranked() && !lobby.profile.ranked_allowed) return {};
+                const bool verified_practice = official && lobby.ranked() && (type == 1024 || type == 1552);
                 bool reserved = verified_practice;
                 for (unsigned tier = 0; tier < 4 && !reserved; ++tier)
                     for (unsigned slot = 0; slot < kRankedSlots && !reserved; ++slot)
@@ -419,51 +416,36 @@ namespace tenhou {
                 if (!reserved) return {};
                 snapshot.match_type = type;
                 snapshot.phase = LobbyPhase::Matching;
+                snapshot.origin_pending.clear();
+                snapshot.origin_error.clear();
                 return {"<JOIN t=\"" + std::to_string(Integer(snapshot.lobby.substr(1))) + "," +
                         std::to_string(type) + "\" />"};
             }
             if (command == "cancel" && lobby.reservations()) {
                 lobby.Cancel();
                 snapshot.phase = LobbyPhase::Lobby;
+                snapshot.origin_pending.clear();
+                snapshot.origin_error.clear();
                 return {"<JOIN />"};
             }
+            if (command == "register" && official && lobby.contest()) return {"<CSREG />"};
             if (command != "change" || !lobby.RequestMove(value)) return {};
             snapshot.target_lobby = *lobby.pending();
             const auto &target = snapshot.target_lobby;
             snapshot.phase = LobbyPhase::ChangingLobby;
+            snapshot.origin_pending.clear();
             return {target.front() == 'C' ? "<CS lobby=\"" + target + "\" />" :
                 "<CHAT text=\"%2Flobby%20" + std::to_string(Integer(target.substr(1))) + "\" />"};
         }
-        std::string wire;
-        if (command == "change") {
-            if (!lobby.RequestMove(value)) return {};
-            snapshot.target_lobby = *lobby.pending();
-            const auto &target = snapshot.target_lobby;
-            wire = target.front() == 'C' ? "<CS target=\"" + target + "\"" :
-                "<CHAT text=\"%2Flobby%20" + std::to_string(Integer(target.substr(1))) + "\"";
-            snapshot.phase = LobbyPhase::ChangingLobby;
-        } else if (command == "join") {
-            const auto type = Integer(value);
-            wire = lobby.contest() ? "<JOIN type=\"" + std::to_string(type) + "\"" :
-                "<JOIN t=\"" + std::to_string(Integer(snapshot.lobby.substr(1))) + "," + std::to_string(type) + "\"";
-            snapshot.phase = LobbyPhase::Matching;
-        } else if (command == "cancel" && lobby.reservations()) {
-            wire = "<JOIN";
-            snapshot.phase = LobbyPhase::Cancelling;
-        } else if (command == "register" && lobby.contest()) {
-            wire = "<CSREG";
-        } else return {};
-        snapshot.origin_pending = command;
-        snapshot.origin_error.clear();
-        return {wire + " lobby=\"" + snapshot.lobby + "\" epoch=\"" + std::to_string(origin_epoch_) +
-            "\" rid=\"" + std::to_string(++origin_request_) + "\" />"};
+        return {};
     }
 
     std::vector<std::string> LobbySession::SubmitLobby(const std::uint64_t revision, const std::string &command,
                                                        const unsigned value) {
         if (!match_games || !interactive_games || observe_games) Fail("Local matchmaking is disabled");
         if (revision != snapshot.lobby_revision) Fail("Stale lobby revision");
-        if (official && command == "return" && snapshot.phase == LobbyPhase::MatchComplete) {
+        if ((official || snapshot.native_service) && command == "return" &&
+            snapshot.phase == LobbyPhase::MatchComplete) {
             ReturnToOriginLobby();
             official_game_id.clear();
             official_profile_type_ = -1;
@@ -530,14 +512,9 @@ namespace tenhou {
             snapshot.phase = LobbyPhase::Cancelling;
         } else if (command == "return") {
             if (snapshot.phase != LobbyPhase::MatchComplete || !snapshot.game.complete) Fail("Match is not complete");
-            if (snapshot.origin_lobby) {
-                replies = {"<BYE />"};
-                snapshot.target_lobby = snapshot.lobby;
-            } else {
-                if (snapshot.lobby != roomName(room_)) Fail("Return requires a confirmed supported lobby");
-                replies = {"<BYE />", change(room_)};
-                snapshot.target_lobby = roomName(room_);
-            }
+            if (snapshot.lobby != roomName(room_)) Fail("Return requires a confirmed supported lobby");
+            replies = {"<BYE />", change(room_)};
+            snapshot.target_lobby = roomName(room_);
             snapshot.phase = LobbyPhase::AwaitReturn;
             snapshot.variant_active = false;
             snapshot.variant_state.clear();
@@ -549,36 +526,10 @@ namespace tenhou {
 
     std::vector<std::string> LobbySession::NativeRequest(const std::string &command, const unsigned value,
                                                          const std::map<std::string, std::string> &settings) {
-        if (!snapshot.native_service || snapshot.phase != LobbyPhase::Lobby || !snapshot.native_pending.empty()) Fail(
-            "Native room request is not available");
-        std::string tag;
-        if (command == "create") tag = "ROOMCREATE";
-        else if (command == "join") tag = "ROOMJOIN";
-        else if (command == "leave") tag = "ROOMLEAVE";
-        else if (command == "close") tag = "ROOMCLOSE";
-        else if (command == "settings") tag = "SETROOM";
-        else Fail("Unknown native request");
-        std::string wire = "<" + tag + " rid=\"" + std::to_string(++snapshot.native_request) + "\"";
-        if (command == "join") {
-            if (value < 1000 || value > 9999) Fail("Invalid room number");
-            wire += " room=\"" + std::to_string(value) + "\"";
-        }
-        if (command == "settings") {
-            if (!snapshot.room_settings.count("revision")) Fail("Room revision missing");
-            wire += " revision=\"" + Escape(snapshot.room_settings.at("revision")) + "\"";
-        }
-        if (command == "create" || command == "settings")
-            for (const auto &item: settings) {
-                if (item.first == "room" || item.first == "revision" || item.first == "owner" || item.first == "rid" || item.first == "type")
-                    continue;
-                if (item.first.empty() || !std::all_of(item.first.begin(), item.first.end(),
-                                                       [](const char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; })) Fail(
-                    "Invalid setting key");
-                wire += " " + item.first + "=\"" + Escape(item.second) + "\"";
-            }
-        snapshot.native_error.clear();
-        snapshot.native_pending = command;
-        return {wire + " />"};
+        (void) command;
+        (void) value;
+        (void) settings;
+        Fail("Self-hosted ranked lobby does not accept room commands");
     }
 
 } // namespace tenhou

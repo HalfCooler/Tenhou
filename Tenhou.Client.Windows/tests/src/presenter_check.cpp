@@ -3,8 +3,10 @@
 #include "table_render_frame.hpp"
 #include "table_sequencer.hpp"
 #include "tile_geometry.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -608,6 +610,193 @@ namespace {
                   "Call prompt timeout did not submit skip");
         }
     }
+
+    void CheckXmlPresentationPath() {
+        using namespace tenhou;
+        // Fixed XML sequence: compare accepted animation tags/counts, REINIT restore,
+        // silent recovery, hidden window, CLOCK, settlement, and the next INIT.
+        OnlineTableSequencer seq;
+        seq.set_sound_enabled(true);
+        seq.set_animation_enabled(false);
+        OnlineMotionCallbacks motion;
+        motion.animating = [] { return false; };
+        std::vector<std::string> accepted;
+        motion.accept = [&](const OnlineState &, const ReplayEvent &event, bool, double) {
+            accepted.push_back(event.tag);
+        };
+
+        LobbySession session;
+        session.official = session.interactive_games = session.recover_games = true;
+        session.Connected("ID00000000-00000000", 'M');
+        OnlineSequencerContext ctx;
+        ctx.tick_ms = 1000;
+        ctx.anim_ms = 1000.0;
+        ctx.window_visible = true;
+
+        auto drain = [&] {
+            while (seq.QueueTimerNeeded()) seq.PresentationTick(session.snapshot, ctx, motion);
+        };
+        auto feed = [&](const char *wire) {
+            const auto msg = ParseNetworkMessage(wire, true);
+            (void) session.Receive(msg);
+            auto fx = seq.OnGameEvent(msg, session.snapshot, session.snapshot, ctx, motion);
+            if (fx.intro.kind != OnlineIntroRequest::Kind::None) ctx.intro_active = true;
+            fx.Merge(seq.SyncSnapshot(session.snapshot, session.snapshot, ctx, motion));
+            drain();
+            return fx;
+        };
+        auto nonempty = [&] {
+            std::vector<std::string> tags;
+            for (const auto &tag: accepted)
+                if (!tag.empty()) tags.push_back(tag);
+            return tags;
+        };
+
+        feed("<HELO uname=\"Player\" PF4=\"9,0,1500,0,0,0,0,0,0,0,0,0,0,0\" />");
+        feed("<LN n=\"A1A1A1A\" j=\"112A\" g=\"112A\" />");
+        feed("<GO type=\"9\" lobby=\"0\" />");
+        feed("<UN n0=\"A\" n1=\"B\" n2=\"C\" n3=\"D\" />");
+        auto taikyoku = feed("<TAIKYOKU oya=\"0\" />");
+        Check(ctx.intro_active && seq.start_barrier(), "XML TAIKYOKU did not enter the match intro barrier");
+        auto intro_done = seq.OnMatchIntroFinished(session.snapshot, ctx, motion);
+        ctx.intro_active = false;
+        Check(!seq.start_barrier() && intro_done.confirm_match_start,
+              "Finishing XML match intro did not confirm start");
+
+        auto init = feed("<INIT seed=\"0,0,0,1,1,52\" ten=\"250,250,250,250\" oya=\"0\" "
+                         "hai=\"0,4,8,12,16,20,24,28,32,36,40,44,48\" />");
+        Check(seq.opening().Active(), "Visible INIT was silenced and skipped the opening animation");
+        Check(nonempty() == std::vector<std::string>{"INIT"}, "INIT accept count/order mismatch");
+        Check(std::find(init.play_sounds.begin(), init.play_sounds.end(), 112u) != init.play_sounds.end(),
+              "Visible East-1 INIT did not play opening sound 112");
+        seq.opening().Cancel();
+
+        auto draw = feed("<T56 />");
+        Check(nonempty() == std::vector<std::string>({"INIT", "T56"}), "Self draw accept order mismatch");
+        Check(std::find(draw.play_sounds.begin(), draw.play_sounds.end(), 0x69u) != draw.play_sounds.end(),
+              "Self draw did not play SE_KACHI2");
+        const auto discard_index = [&] {
+            for (std::size_t i = 0; i < session.snapshot.actions.choices.size(); ++i)
+                if (session.snapshot.actions.choices[i].kind == "discard" &&
+                    session.snapshot.actions.choices[i].tiles == std::vector{56})
+                    return i;
+            throw std::runtime_error("Missing discard choice 56");
+        }();
+        auto submitted = seq.Submit(discard_index, session.snapshot, ctx, false);
+        Check(submitted.submit_action.has_value(), "Local discard submit was dropped");
+        const auto wire = session.SubmitAction(submitted.submit_action->first, submitted.submit_action->second);
+        Check(wire == std::vector<std::string>{"<D p=\"56\" />"}, "Discard did not send one XML D");
+        auto receipt = feed("<D56 />");
+        Check(nonempty() == std::vector<std::string>({"INIT", "T56", "D56"}), "Discard receipt accept order mismatch");
+        Check(std::find(receipt.play_sounds.begin(), receipt.play_sounds.end(), 0x67u) != receipt.play_sounds.end(),
+              "Discard receipt did not play SE_DA");
+
+        const auto u_msg = ParseNetworkMessage("<U />", true);
+        (void) session.Receive(u_msg);
+        const auto u_snap = session.snapshot;
+        const auto e_msg = ParseNetworkMessage("<e60 />", true);
+        (void) session.Receive(e_msg);
+        const auto e_snap = session.snapshot;
+        seq.OnGameEvent(u_msg, u_snap, e_snap, ctx, motion);
+        seq.OnGameEvent(e_msg, e_snap, e_snap, ctx, motion);
+        Check(seq.displaying() && seq.displayed().game.events == u_snap.game.events && seq.queue().size() == 1,
+              "XML opponent draw/discard burst was not queued");
+        Check(nonempty() == std::vector<std::string>({"INIT", "T56", "D56", "U"}),
+              "Queued opponent discard replaced the visible draw");
+        for (int i = 0; i < 41; ++i) seq.PresentationTick(e_snap, ctx, motion);
+        Check(seq.displayed().game.events == u_snap.game.events, "XML opponent draw lost its 41-tick wait");
+        seq.PresentationTick(e_snap, ctx, motion);
+        Check(nonempty() == std::vector<std::string>({"INIT", "T56", "D56", "U", "e60"}),
+              "Queued opponent discard never presented");
+        drain();
+
+        for (const char *step: {"<V />", "<f64 />", "<W />", "<g68 />"}) feed(step);
+        ctx.tick_ms = 5000;
+        feed("<T72 />");
+        Check(nonempty() == std::vector<std::string>({"INIT", "T56", "D56", "U", "e60", "V", "f64", "W", "g68", "T72"}),
+              "Fixed XML sequence accept order/count mismatch");
+
+        NetworkMessage clock_msg{"CLOCK", {{"ms", "2500"}, {"base_ms", "2500"}}};
+        seq.OnGameEvent(clock_msg, session.snapshot, session.snapshot, ctx, motion);
+        Check(seq.ClockTimerNeeded() && seq.FormatCountdown(session.snapshot, 5000) == "3+0",
+              "XML CLOCK 2500ms did not format as 3+0");
+        ctx.tick_ms = 5600;
+        auto warn = seq.ActionClockTick(session.snapshot, ctx);
+        Check(warn.play_sounds == std::vector<unsigned>{108}, "XML action clock at 2s did not play 108");
+
+        const auto before_reinit = accepted.size();
+        auto reinit = feed("<REINIT seed=\"0,0,0,1,1,52\" ten=\"250,250,250,250\" oya=\"0\" "
+                           "hai=\"0,4,8,12,16,20,24,28,32,36,40,44,48\" kawa0=\"56\" kawa1=\"60\" />");
+        Check(!reinit.submit_action.has_value(), "REINIT resubmitted a confirmed action");
+        Check(session.snapshot.actions.pending.empty(), "REINIT left a pending action");
+        std::size_t replayed = 0;
+        for (std::size_t i = before_reinit; i < accepted.size(); ++i)
+            if (!accepted[i].empty()) ++replayed;
+        Check(replayed == 0, "REINIT replayed historical draw/discard animations");
+        Check(accepted.size() == before_reinit + 1 && accepted.back().empty(),
+              "REINIT did not restore the board with a single non-animated accept");
+        Check(!seq.opening().Active() && seq.queue().empty(), "REINIT restarted opening or kept the event queue");
+
+        auto hidden = session.snapshot;
+        ctx.window_visible = false;
+        const auto hidden_before = accepted.size();
+        const auto t_hidden = ParseNetworkMessage("<T80 />", true);
+        // Keep the live session on the restored hand; only the sequencer sees a hidden window.
+        auto hidden_fx = seq.OnGameEvent(t_hidden, hidden, hidden, ctx, motion);
+        Check(accepted.size() == hidden_before && hidden_fx.play_sounds.empty() && seq.queue().empty(),
+              "Hidden window still animated or sounded a live draw");
+        ctx.window_visible = true;
+
+        auto silent = session.snapshot;
+        silent.recovering = silent.silent_recovery = true;
+        const auto silent_before = accepted.size();
+        auto silent_fx = seq.OnGameEvent(ParseNetworkMessage("<T80 />", true), silent, silent, ctx, motion);
+        Check(accepted.size() == silent_before && silent_fx.play_sounds.empty() && !silent_fx.submit_action.has_value(),
+              "Silent recovery presented or resubmitted a live event");
+
+        auto live_draw = feed("<T72 />");
+        Check(nonempty().back() == "T72", "Post-REINIT live draw was silenced");
+        (void) live_draw;
+        const auto discard72 = [&] {
+            for (std::size_t i = 0; i < session.snapshot.actions.choices.size(); ++i)
+                if (session.snapshot.actions.choices[i].kind == "discard" &&
+                    session.snapshot.actions.choices[i].tiles == std::vector{72})
+                    return i;
+            throw std::runtime_error("Missing discard choice 72");
+        }();
+        seq.Submit(discard72, session.snapshot, ctx, false);
+        session.SubmitAction(session.snapshot.actions.revision, discard72);
+        feed("<D72 />");
+
+        ctx.tick_ms = 8000;
+        const auto ryuukyoku = ParseNetworkMessage("<RYUUKYOKU sc=\"250,0,250,0,250,0,250,0\" />", true);
+        (void) session.Receive(ryuukyoku);
+        auto draw_end = seq.OnGameEvent(ryuukyoku, session.snapshot, session.snapshot, ctx, motion);
+        draw_end.Merge(seq.SyncSnapshot(session.snapshot, session.snapshot, ctx, motion));
+        while (seq.QueueTimerNeeded() && seq.draw_end_ticks() == 0)
+            seq.PresentationTick(session.snapshot, ctx, motion);
+        Check(seq.draw_end_ticks() == 28 && draw_end.result_timer_ms != std::optional{2000u},
+              "RYUUKYOKU did not arm the 28-tick draw-end reveal");
+        for (int i = 0; i < 28; ++i) seq.PresentationTick(session.snapshot, ctx, motion);
+        Check(seq.draw_end_ticks() == 0, "RYUUKYOKU draw-end reveal did not finish");
+
+        auto next_init = feed("<INIT seed=\"1,0,0,1,1,56\" ten=\"250,250,250,250\" oya=\"0\" "
+                              "hai=\"1,5,9,13,17,21,25,29,33,37,41,45,49\" />");
+        Check(seq.opening().Active() && nonempty().back() == "INIT",
+              "Next-hand INIT was silenced or skipped opening");
+        Check(std::find(next_init.play_sounds.begin(), next_init.play_sounds.end(), 112u) == next_init.play_sounds.end(),
+              "South-1 INIT replayed the East-1 opening sound");
+        seq.opening().Cancel();
+
+        ctx.tick_ms = 12000;
+        feed("<T76 />");
+        auto agari = feed("<AGARI who=\"0\" fromWho=\"0\" hai=\"1,5,9,13,17,21,25,29,33,37,41,45,49,76\" "
+                          "machi=\"76\" ten=\"30,4000,1\" yaku=\"0,1\" doraHai=\"56\" "
+                          "sc=\"250,40,250,-20,250,-10,250,-10\" />");
+        Check(agari.result_timer_ms == std::optional{2000u} && seq.result_deadline() == 14000 && !seq.show_results(),
+              "XML AGARI did not set the 2000ms result wait");
+        Check(nonempty().back() == "AGARI", "AGARI was not accepted as a presentation event");
+    }
 } // namespace
 
 int main(const int argc, char **argv) {
@@ -617,7 +806,8 @@ int main(const int argc, char **argv) {
         CheckSettlementSequencer();
         CheckReplayAndOnlineSequencers(argv[1]);
         CheckOriginDiscardClock();
-        std::cout << "PASS headless presenter: TileGeometryCatalog, HandProjection, SettlementSequencer, ReplayTableSequencer, OnlineTableSequencer, OriginDiscardClock\n";
+        CheckXmlPresentationPath();
+        std::cout << "PASS headless presenter: TileGeometryCatalog, HandProjection, SettlementSequencer, ReplayTableSequencer, OnlineTableSequencer, OriginDiscardClock, XmlPresentationPath\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

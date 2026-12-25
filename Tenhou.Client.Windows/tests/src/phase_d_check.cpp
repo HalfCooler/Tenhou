@@ -278,6 +278,23 @@ namespace {
         Check(loaded.ParsedPort() == 0, "Out-of-range port accepted");
         auto bad_port = loaded.BuildConnection(false, ini, false);
         Check(!bad_port.options.has_value(), "Bad port connection should fail validation");
+
+        loaded.SetPortText("10081");
+        loaded.SetIdentity("Alice01");
+        auto nickname_conn = loaded.BuildConnection(false, ini, false);
+        Check(!nickname_conn.options.has_value(), "Nickname must not be accepted as a local login id");
+        loaded.SetIdentity("ID1234ABCD-5678efgh");
+        auto local_conn = loaded.BuildConnection(false, ini, false);
+        Check(local_conn.options.has_value() && !local_conn.options->official && local_conn.options->native_service &&
+                  local_conn.options->host == "192.168.1.10" && local_conn.options->identity == "ID1234ABCD-5678efgh" &&
+                  local_conn.options->password.empty(),
+              "Self-hosted origin connection keeps welcome host and local id");
+        loaded.SetServer(true);
+        loaded.SetOfficialIdentity("NoName");
+        auto official_again = loaded.BuildConnection(false, ini, false);
+        Check(official_again.options.has_value() && official_again.options->official &&
+                  official_again.options->host == "b.tenhou.net" && official_again.options->host != local_conn.options->host,
+              "Official address selection stays independent of the self-hosted host");
     }
 
     void TestRoomSettingsViewModel() {

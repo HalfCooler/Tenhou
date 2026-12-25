@@ -1,5 +1,6 @@
 #include "offline_lobby.hpp"
 #include "network_protocol.hpp"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -12,48 +13,35 @@ namespace {
         using namespace tenhou;
         LobbySession client;
         client.require_native = client.match_games = client.interactive_games = client.origin_lobby = true;
-        client.Connected("test_account", 'M');
+        client.Connected("ID1234ABCD-5678efgh", 'M');
         const auto accept = [&](const std::string &frame) { return client.Receive(ParseNetworkMessage(frame)); };
-        const auto caps = accept("<HELO uname=\"TENHOU-PLATFORM\" version=\"1\" caps=\"origin-lobby\" />");
-        Check(caps.size() == 1 && ParseNetworkMessage(caps.front()).attributes.at("lobby") == "origin", "Origin capability");
-        accept("<PROFILE account=\"test_account\" nickname=\"Test\" dan4=\"10\" rating4=\"1640.40\" />");
-        accept("<CHAT lobby=\"L0000\" epoch=\"1\" />");
+        const auto replies = accept(
+            "<HELO uname=\"ID1234ABCD-5678efgh\" auth=\"20261124-00000000\" "
+            "PF4=\"10,0,1640.40,0,0,0,0,0,0,0,0,0,0,0\" PF3=\"0,0,1500,0,0,0,0,0,0,0,0,0,0,0\" />");
+        Check(replies.size() == 2 && replies[0].find("<AUTH ") == 0 && replies[1] == "<PXR V=\"1\" />",
+              "Origin login sends AUTH then PXR");
+        Check(std::none_of(replies.begin(), replies.end(), [](const std::string &wire) {
+                  return wire.find("CAPS") != std::string::npos;
+              }),
+              "Origin login must not fall back to CAPS");
+        accept("<LN n=\"0\" j=\"0\" g=\"0\" />");
+        accept("<RANKING v2=\"2,0,0,0,104,,0,945,0,837,0,0,0,0,25098\" />");
         const auto &s = client.snapshot;
         Check(s.origin_lobby && s.phase == LobbyPhase::Lobby && s.origin_lobby->profile.four.rating == 1640,
               "Origin login and real profile");
-        client.SubmitOriginLobby("change", "C00112233");
-        const std::string contest = "<CS lobby=\"C00112233\" epoch=\"2\" title=\"Contest\" players=\"3\" rule=\"17\" "
-            "joinfee=\"0\" premiumonly=\"0\" registered=\"1\" blocked=\"0\" start=\"1\" end=\"999\" now=\"10\" />";
-        accept(contest);
-        accept("<CHAT lobby=\"C00112233\" epoch=\"2\" rid=\"99\" />");
-        Check(s.lobby == "L0000" && s.origin_lobby->pending() && !s.origin_lobby->Contest(), "Unrelated config or move receipt");
-        accept("<CHAT lobby=\"C00112233\" epoch=\"2\" rid=\"1\" />");
-        accept(contest);
-        Check(s.lobby == "C00112233" && s.origin_lobby->ContestAction(10) == ContestStatus::Open, "Confirmed contest");
-        accept("<RESERVATIONS lobby=\"L0000\" epoch=\"1\" types=\"1\" />");
-        Check(!s.origin_lobby->reservations(), "Old reservation affected contest");
-        client.SubmitOriginLobby("change", "L0000");
-        accept("<CHAT lobby=\"L0000\" epoch=\"3\" rid=\"2\" />");
-        accept("<RESERVATIONS lobby=\"L0000\" epoch=\"1\" types=\"1\" />");
-        const std::string old_counts = "<LN lobby=\"L0000\" epoch=\"1\" n=\"7,0,1,0\" j=\"discarded\" g=\"discarded\" />";
-        accept(old_counts);
-        Check(!s.origin_lobby->reservations() && s.origin_lobby->counts().totals[0] == 0, "Old packets after re-entering the same room");
-        client.SubmitOriginLobby("change", "C00000001");
-        accept("<RESERVATIONS lobby=\"L0000\" epoch=\"3\" rid=\"3\" types=\"\" code=\"LOBBY_NOT_FOUND\" />");
-        Check(s.phase == LobbyPhase::Lobby && !s.origin_lobby->pending() && s.origin_error == "LOBBY_NOT_FOUND",
-              "Rejected move left the lobby blocked");
-        client.SubmitOriginLobby("join", "1");
-        accept("<RESERVATIONS lobby=\"L0000\" epoch=\"3\" rid=\"4\" types=\"1\" />");
-        client.SubmitOriginLobby("join", "129");
-        accept("<RESERVATIONS lobby=\"L0000\" epoch=\"3\" rid=\"5\" types=\"1,129\" />");
-        Check(s.origin_lobby->reservations() == 2, "Multiple confirmed tickets");
-        client.SubmitOriginLobby("cancel", {});
-        accept("<UN n0=\"A\" n1=\"B\" n2=\"C\" n3=\"D\" sx=\"MMMM\" />");
-        const auto reply = accept("<GO lobby=\"L0000\" reservation=\"129\" type=\"1\" ranked=\"1\" exit=\"0\" table=\"t\" />");
-        accept("<RESERVATIONS lobby=\"L0000\" epoch=\"3\" rid=\"6\" types=\"\" />");
-        Check(s.phase == LobbyPhase::Game && s.game.type == 1 && s.match_type == 129 && s.ranked &&
-              s.origin_lobby->reservations() == 0 && s.origin_pending.empty() && reply == std::vector<std::string>{"<GOK />"},
-              "Committed GO wins a pending cancel and uses presentation flags");
+        Check(s.origin_lobby->profile.monthly.at(1).games == 2 && s.identity == "ID1234ABCD-5678efgh",
+              "Monthly ranking updated for the login id");
+        const auto monthly = client.SubmitOriginLobby("monthly-profile", "17");
+        Check(monthly.size() == 1 && monthly.front() == "<PXR V=\"17\" />", "Monthly profile request stays on origin PXR");
+        accept("<RANKING v2=\"4,3,2,1,55,,12,10,20,30,40,50,60,70,80,150,25,101,102,103,104\" />");
+        Check(s.origin_lobby->profile.monthly.at(17).games == 10, "Updated monthly category is stored");
+        bool platform_rejected = false;
+        try {
+            (void) accept("<SESSION token=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" />");
+        } catch (const std::runtime_error &) {
+            platform_rejected = true;
+        }
+        Check(platform_rejected, "Platform SESSION is rejected after origin login");
     }
 
     void OfficialProfileAndServerErrorChecks() {
@@ -87,7 +75,7 @@ namespace {
         {
             LobbySession native;
             native.require_native = native.origin_lobby = true;
-            native.Connected("dup_account", 'M');
+            native.Connected("ID1234ABCD-5678efgh", 'M');
             bool caught = false;
             try {
                 native.Receive(ParseNetworkMessage("<ERR code=\"400\" text=\"该账号已在其他窗口登录\" />"));

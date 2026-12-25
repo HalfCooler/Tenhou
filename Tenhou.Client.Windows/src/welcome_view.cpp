@@ -182,13 +182,10 @@ namespace tenhou {
         GetClientRect(viewport_, &viewport);
         SetWindowPos(panel_, nullptr, (viewport.right - 728) / 2, (viewport.bottom - 330) / 2, 728, 330, SWP_NOZORDER);
         int total = official_server ? 0 : 160;
-        for (unsigned i = official_server ? 2 : 0; i < 5; ++i) total += controls_[i]->width;
+        for (unsigned i = official_server ? 2 : 1; i < 5; ++i) total += controls_[i]->width;
         // Exact gaps from 004a44d0: 5,3,3,1,1; original centering uses728-4.
         int x = (724 - total) / 2;
         if (!official_server) {
-            SetWindowPos(controls_[0]->window, nullptr, x, 265 - controls_[0]->height / 2, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER);
-            x += controls_[0]->width + 5;
             RECT edit{};
             GetClientRect(edit_, &edit);
             SetWindowPos(edit_, nullptr, x, 265 - edit.bottom / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
@@ -277,8 +274,11 @@ namespace tenhou {
     void WelcomeView::SetServer(const bool official) {
         vm_.SetServer(official);
         SendMessageW(server_, CB_SETCURSEL, official ? 1 : 0, 0);
-        for (auto field: {edit_, host_, port_, nickname_, password_, controls_[0]->window, controls_[1]->window})
+        for (auto field: {edit_, host_, port_, controls_[1]->window})
             ShowWindow(field, official ? SW_HIDE : SW_SHOW);
+        // Origin login does not use platform nickname/password/register.
+        for (auto field: {nickname_, password_, controls_[0]->window})
+            ShowWindow(field, SW_HIDE);
         ShowWindow(official_id_, official ? SW_SHOW : SW_HIDE);
         Arrange();
         SetLoginState(false, L"");
@@ -318,8 +318,8 @@ namespace tenhou {
         else if (id == 3006) {
             MessageBoxW(panel_, official_server ? L"请输入 19 位天凤官方 ID（IDxxxxxxxx-xxxxxxxx）或 NoName。" :
                         L"填写第三方服务器主机和端口，默认 localhost:10080。\n\n"
-                        L"使用注册账号和密码登录，或以 NoName 访客登录。\n\n"
-                        L"大厅战等待 10 秒后补齐人机；只有全注册真人对局计入排位。",
+                        L"使用 19 位本地登录 ID 或 NoName 访客登录。\n\n"
+                        L"登录走原版 HELO/AUTH/PXR，不使用平台 CAPS。",
                         L"使用说明", MB_OK | MB_ICONINFORMATION);
         }
     }

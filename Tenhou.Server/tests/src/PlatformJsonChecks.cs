@@ -180,7 +180,7 @@ internal static partial class Program
 
         async Task Run(Func<Task> test)
         {
-            using JsonStore store = new(directory);
+            using SqliteStore store = RuntimeStore.Open(directory);
             using CancellationTokenSource stop = new();
             Platform platform = new(settings, store, registry.Rules, registry.Presentations);
             TcpHost host = new(settings, platform);
@@ -209,8 +209,9 @@ internal static partial class Program
             await concurrent.Send(Wire.Encode("RESUME", ("token", resume)));
             Check((await concurrent.Until("RESUMEREJECTED")).Get("reason") == "SessionInUse", "Existing connection was displaced");
         });
-        Check(!File.ReadAllText(Path.Combine(directory, "state.json")).Contains(resume, StringComparison.Ordinal),
-            "Resume credential persisted without hashing");
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        string persisted = ReadStoreText(RuntimeStore.DatabasePath(directory)) + ReadStoreText(RuntimeStore.DatabasePath(directory) + "-wal");
+        Check(!persisted.Contains(resume, StringComparison.Ordinal), "Resume credential persisted without hashing");
 
         await Run(async () =>
         {
@@ -310,5 +311,13 @@ internal static partial class Program
             await client.Send("<BYE/>");
         });
         Console.WriteLine("PASS XML 4-player match, REINIT reconnect, privacy and return");
+    }
+
+    private static string ReadStoreText(string path)
+    {
+        if (!File.Exists(path)) return "";
+        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using StreamReader reader = new(stream, Encoding.ASCII, detectEncodingFromByteOrderMarks: false);
+        return reader.ReadToEnd();
     }
 }

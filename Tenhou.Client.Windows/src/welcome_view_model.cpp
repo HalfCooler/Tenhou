@@ -1,5 +1,6 @@
 #include "welcome_view_model.hpp"
 #include "client_preferences.hpp"
+#include "local_credentials.hpp"
 #include "resource_pack.hpp"
 #include <algorithm>
 #include <charconv>
@@ -78,14 +79,11 @@ namespace tenhou {
     }
 
     bool WelcomeViewModel::HasValidOfficialId() const {
-        const auto id = TrimmedOfficialIdentity();
-        if (id == "NoName") return true;
-        const auto alnum = [](const char c) {
-            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        };
-        return id.size() == 19 && id.compare(0, 2, "ID") == 0 && id[10] == '-' &&
-               std::all_of(id.begin() + 2, id.begin() + 10, alnum) &&
-               std::all_of(id.begin() + 11, id.end(), alnum);
+        return ValidOriginLoginId(TrimmedOfficialIdentity());
+    }
+
+    bool WelcomeViewModel::HasValidLocalId() const {
+        return ValidOriginLoginId(EffectiveIdentity());
     }
 
     WelcomeViewModel::LoginValidation WelcomeViewModel::BuildConnection(
@@ -95,6 +93,11 @@ namespace tenhou {
         if (connection.official && !HasValidOfficialId()) {
             return {std::nullopt, "请输入 19 位天凤官方 ID（IDxxxxxxxx-xxxxxxxx）或 NoName"};
         }
+        if (!connection.official && !HasValidLocalId()) {
+            return {std::nullopt, "请输入 19 位本地登录 ID 或 NoName"};
+        }
+        // Address selection is independent of protocol: official uses the official target,
+        // self-hosted uses the welcome host/port. Both then use origin login.
         connection.host = connection.official ? "b.tenhou.net" : TrimmedHost();
         connection.port = connection.official ? 10080u : ParsedPort();
         if (connection.host.empty() || !connection.port) {
@@ -102,12 +105,14 @@ namespace tenhou {
         }
         connection.identity = connection.official ? TrimmedOfficialIdentity() : EffectiveIdentity();
         connection.gender = gender_;
-        connection.password = password_;
-        connection.nickname = nickname_;
-        connection.register_account = register_account;
+        connection.password.clear();
+        connection.nickname.clear();
+        connection.register_account = false;
+        (void) register_account;
         connection.config_file = config_file;
         connection.native_service = !connection.official;
-        connection.origin_lobby = connection.official || service_lobby;
+        connection.origin_lobby = true;
+        (void) service_lobby;
         connection.interactive_games = true;
         connection.match_games = true;
         connection.recover_games = true;

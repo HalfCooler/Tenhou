@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15.0</LangVersion>
+    <RootNamespace>Tenhou.Server.Tests</RootNamespace>
+    <AssemblyName>Q01.FifoScheduler.Tests</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <StartupObject>Q01Main</StartupObject>
+    <IsPublishable>false</IsPublishable>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <Compile Include="..\..\src\**\*.cs" Exclude="..\..\src\Program.cs" />
+    <Compile Include="..\src\FifoSchedulerChecks.cs" />
+    <Compile Include="Q01Main.cs" />
+  </ItemGroup>
+</Project>

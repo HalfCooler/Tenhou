@@ -13,3 +13,5 @@ __pycache__/
 /Facts/Windows/Origin/signin.txt
 
 ~$*
+
+.local-tests/

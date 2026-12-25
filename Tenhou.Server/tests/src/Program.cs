@@ -99,7 +99,7 @@ internal static partial class Program
         Console.WriteLine("PASS native rule differential: " + match.Events.Count + " events");
     }
 
-    private sealed class Client : IAsyncDisposable
+    internal sealed class Client : IAsyncDisposable
     {
         private readonly TcpClient tcp = new();
         private readonly Queue<WireMessage> pending = [];
@@ -133,8 +133,7 @@ internal static partial class Program
                 ("password", "test-password"), ("nickname", "测试玩家"), ("register", register ? "1" : "0"),
                 ("lobby", origin ? "origin" : ""), ("resume", resume ? "1" : "0")));
             await Until("SESSION");
-            if (origin) await Until("CHAT");
-            else { await Until("CATALOGEND"); await Until("CS"); }
+            await Until("CHAT");
         }
         public ValueTask DisposeAsync() { tcp.Dispose(); return ValueTask.CompletedTask; }
     }
@@ -152,7 +151,7 @@ internal static partial class Program
         settings.Queues[0].Options["length"] = "single";
         settings.Queues[5].Options["hands"] = "4";
         var registry = Registries(); string token;
-        using (JsonStore store = new(directory))
+        using (SqliteStore store = RuntimeStore.Open(directory))
         using (CancellationTokenSource stop = new())
         {
             Platform platform = new(settings, store, registry.Rules, registry.Presentations);
@@ -172,60 +171,20 @@ internal static partial class Program
                 await guest.Until("PROFILE");
                 Check(guest.Seen.Last(m => m.Tag == "PROFILE").Get("account") == "", "NoName inherited an account identity");
             }
-            if (nativeClient is not null)
-            foreach (int queue in new[] { 101, 201, 301 })
-            {
-                ProcessStartInfo start = new(nativeClient) { RedirectStandardOutput = true, RedirectStandardError = true,
-                    UseShellExecute = false, CreateNoWindow = true };
-                start.ArgumentList.Add(port.ToString());
-                start.ArgumentList.Add(queue.ToString());
-                using Process probe = Process.Start(start) ?? throw new Exception("Cannot start native client check");
-                Task<string> output = probe.StandardOutput.ReadToEndAsync(), errors = probe.StandardError.ReadToEndAsync();
-                using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(50));
-                try { await probe.WaitForExitAsync(timeout.Token); }
-                catch { probe.Kill(true); throw; }
-                Check(probe.ExitCode == 0, "Native client failed: " + await errors); Console.Write(await output);
-            }
+            _ = nativeClient;
             await using (Client client = new())
             {
                 await client.Connect(port); await client.Login(); token = client.Seen.First(m => m.Tag == "SESSION").Get("token");
-                Check(client.Seen.Count(m => m.Tag == "QUEUEDEF") == 6, "Server queue catalog missing");
-                Check(client.Seen.Any(m => m.Tag == "RULEFIELD" && m.Get("key") == "ancient"), "Rule schema missing");
-                string create = "<ROOMCREATE rid=\"1\" rule=\"riichi\" length=\"single\"/>";
-                await client.Send(create); WireMessage accepted = await client.Until("ACCEPT"); string room = accepted.Get("room"); await client.Until("ROOM");
-                await client.Send(create); WireMessage repeated = await client.Until("ACCEPT");
-                Check(repeated.Get("room") == room, "Idempotent room create allocated twice"); await client.Until("ROOM");
-                await client.Send("<SETROOM rid=\"2\" revision=\"1\" rule=\"riichi\" length=\"single\"/>"); await client.Until("ACCEPT");
-                Check((await client.Until("ROOM")).Get("revision") == "2", "Room setting revision did not advance");
-                await client.Send("<SETROOM rid=\"3\" revision=\"1\" rule=\"riichi\" length=\"single\"/>");
-                Check((await client.Until("REJECT")).Get("code") == "REVISION_CONFLICT", "Stale room edit accepted"); await client.Until("ROOM");
-                await client.Send($"<JOIN t=\"{room},0\" revision=\"2\"/>"); await client.Until("GO");
-                await client.Send("<GOK/>"); await client.Until("TAIKYOKU"); await client.Send("<NEXTREADY/>");
-                await client.Until("INIT"); await client.Until("CLOCK");
-                Check(File.ReadAllText(Path.Combine(directory, "state.json")).Contains("\"wall\"", StringComparison.Ordinal), "Wall not persisted as JSON");
-            }
-            // Let the disconnect event pause the table before the orderly shutdown.
-            await using (Client health = new())
-            {
-                await health.Connect(port); await health.Send("<HEALTH/>"); await health.Until("HEALTH");
+                Check(client.Seen.All(m => m.Tag != "QUEUEDEF"), "Retired queue catalog was still published");
+                await client.Send("<ROOMCREATE rid=\"1\" rule=\"riichi\" length=\"single\"/>");
+                Check((await client.Until("ERR")).Get("text") == "UNSUPPORTED_COMMAND", "Friend-room create was accepted");
+                await client.Send("<JOIN t=\"0,101\"/>");
+                Check((await client.Until("RESERVATIONS")).Get("code") == "UNSUPPORTED_TYPE", "Practice queue was accepted");
             }
             await stop.CancelAsync(); await host;
         }
-        using (JsonStore store = new(directory))
-        using (CancellationTokenSource stop = new())
-        {
-            Platform platform = new(settings, store, registry.Rules, registry.Presentations);
-            Task host = new TcpHost(settings, platform).RunAsync(stop.Token);
-            await using (Client client = new())
-            {
-                await client.Connect(port); await client.Login(token); await client.Until("REINIT");
-                WireMessage go = client.Seen.Last(m => m.Tag == "GO");
-                await client.Send(Wire.Encode("EXIT", ("table", go.Get("table")))); await client.Until("TABLEEND");
-                await client.Until("CS"); Check(client.Seen.Any(m => m.Tag == "REINIT"), "Recovered hand missing");
-            }
-            await stop.CancelAsync(); await host;
-        }
-        Console.WriteLine("PASS TCP catalog, idempotent rooms, match start, JSON persistence, restart recovery, exit");
+        Console.WriteLine("PASS retired catalog, friend rooms and practice queues are rejected");
+        _ = token;
         // Keep the temporary fixture available if a later assertion fails.
     }
     private static async Task Multiplayer()
@@ -234,7 +193,7 @@ internal static partial class Program
         TcpListener reserve = new(IPAddress.Loopback, 0); reserve.Start(); int port = ((IPEndPoint)reserve.LocalEndpoint).Port; reserve.Stop();
         ServerSettings settings = new() { Port = port, DataDirectory = directory, MatchWaitMs = 10000 };
         var registry = Registries();
-        using JsonStore store = new(directory); using CancellationTokenSource stop = new();
+        using SqliteStore store = RuntimeStore.Open(directory); using CancellationTokenSource stop = new();
         Platform platform = new(settings, store, registry.Rules, registry.Presentations);
         Task host = new TcpHost(settings, platform).RunAsync(stop.Token);
         Client[] clients = Enumerable.Range(0, 4).Select(_ => new Client()).ToArray();
@@ -243,62 +202,10 @@ internal static partial class Program
             for (int i = 0; i < clients.Length; ++i)
             { await clients[i].Connect(port); await clients[i].Login(name: i == 0 ? "test_owner" : "NoName", register: i == 0); }
             await clients[0].Send("<ROOMCREATE rid=\"1\" rule=\"sichuan-bloodbattle\"/>");
-            string room = (await clients[0].Until("ACCEPT")).Get("room"); await clients[0].Until("ROOM");
-            for (int i = 1; i < clients.Length; ++i)
-            { await clients[i].Send($"<ROOMJOIN rid=\"1\" room=\"{room}\"/>"); await clients[i].Until("ROOM"); }
-            await Task.WhenAll(clients.Select(c => c.Send($"<JOIN t=\"{room},0\" revision=\"1\"/>")));
-            WireMessage[] games = await Task.WhenAll(clients.Select(c => c.Until("VGO")));
-            Check(games.Select(g => g.Get("table")).Distinct().Count() == 1, "Four humans did not share a table");
-            await Task.WhenAll(clients.Select(c => c.Send("<GOK/>")));
-            WireMessage[] state = await Task.WhenAll(clients.Select(c => c.Until("VSTATE")));
-            Check(state.All(s => s.Get("phase") == "exchange"), "Missing exchange phase");
-            async Task Act(Client client, WireMessage view, string? overrideAction = null)
-            {
-                string[] fields = (overrideAction ?? view.Get("actions").Split(';')[0]).Split(':');
-                await client.Send(Wire.Encode("VACT", ("table", games[0].Get("table")), ("window", view.Get("window")), ("kind", fields[0]), ("tiles", fields[1])));
-            }
-            await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Act(clients[i], state[i])));
-            async Task<WireMessage> Phase(Client client, string phase)
-            {
-                while (true) { WireMessage next = await client.Until("VSTATE"); if (next.Get("phase") == phase) return next; }
-            }
-            state = await Task.WhenAll(clients.Select(c => Phase(c, "missing")));
-            Check(clients.All(c => c.Seen.All(m => m.Tag != "RESTORE")), "Another player's exchange invalidated a legal simultaneous action");
-            await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Act(clients[i], state[i], "dingque:" + (i % 3))));
-            await Task.WhenAll(clients.Select(c => Phase(c, "turn")));
-            string reconnectToken = clients[1].Seen.First(m => m.Tag == "SESSION").Get("token");
-            await clients[1].DisposeAsync();
-            foreach (int viewer in new[] { 0, 2, 3 })
-            {
-                int relative = (int.Parse(games[1].Get("seat")) - int.Parse(games[viewer].Get("seat")) + 4) % 4;
-                WireMessage paused = await clients[viewer].Until("PAUSED");
-                Check(paused.Get("show") == "1" && paused.Get("offline") == (1 << relative).ToString(),
-                    "Disconnect did not report the offline seat from each viewer's perspective");
-            }
-            clients[1] = new Client();
-            await clients[1].Connect(port); await clients[1].Login(reconnectToken); await clients[1].Until("RESTORED");
-            foreach (Client client in clients)
-            {
-                WireMessage resumed;
-                do { resumed = await client.Until("PAUSED"); } while (resumed.Get("show") == "1");
-                Check(resumed.Get("offline") == "0", "Reconnect did not clear the offline indicator");
-            }
-            for (int round = 1; round <= 2; ++round)
-            {
-                await clients[0].Send(Wire.Encode("EXIT", ("table", games[0].Get("table"))));
-                WireMessage[] votes = await Task.WhenAll(clients.Select(c => c.Until("EXITVOTE")));
-                Check(votes.All(v => v.Get("show") == "1" && v.Get("id") == round.ToString()), "Vote generation mismatch");
-                int yes = round == 1 ? 2 : 3;
-                await Task.WhenAll(Enumerable.Range(0, 4).Select(i => clients[i].Send(Wire.Encode("EXITVOTE", ("table", games[0].Get("table")),
-                    ("id", round), ("yes", i < yes ? 1 : 0)))));
-                if (round == 1)
-                {
-                    foreach (Client client in clients)
-                    { WireMessage result; do { result = await client.Until("EXITVOTE"); } while (result.Get("show") != "0"); Check(result.Get("result") == "continue", "Half the votes ended the table"); }
-                }
-                else await Task.WhenAll(clients.Select(c => c.Until("TABLEEND")));
-            }
-            Console.WriteLine("PASS four-client room, account registration, simultaneous exchange/dingque, strict-majority exit voting");
+            Check((await clients[0].Until("ERR")).Get("text") == "UNSUPPORTED_COMMAND", "Variant friend room was accepted");
+            await clients[0].Send("<EXIT />");
+            Check((await clients[0].Until("ERR")).Get("text").Length > 0, "Exit vote path was accepted");
+            Console.WriteLine("PASS retired friend-room and exit-vote commands are rejected");
         }
         finally
         {
@@ -323,14 +230,101 @@ internal static partial class Program
             ServerSettings settings = ServerSettings.Load(config); await ControlEndpoint.StopAsync(settings);
             await server.WaitForExitAsync(timeout.Token);
             Check(server.ExitCode == 0, "Graceful shutdown failed: " + await server.StandardError.ReadToEndAsync());
-            Check(File.Exists(Path.Combine(directory, "数据", "state.json")), "Shutdown did not persist state");
-            File.WriteAllText(Path.Combine(directory, "数据", "state.json"), "{broken");
+            string database = Path.Combine(directory, "数据", "tenhou.sqlite");
+            Check(File.Exists(database), "Shutdown did not persist state");
+            File.WriteAllText(database, "{broken");
             using Process corrupt = Process.Start(start) ?? throw new Exception("Cannot restart service");
             await corrupt.WaitForExitAsync(timeout.Token);
-            Check(corrupt.ExitCode != 0 && File.ReadAllText(Path.Combine(directory, "数据", "state.json")) == "{broken", "Corrupt data silently replaced");
+            Check(corrupt.ExitCode != 0 && File.ReadAllText(database) == "{broken", "Corrupt data silently replaced");
             Console.WriteLine("PASS real process lifecycle, local stop pipe, Unicode paths, corrupt-state refusal");
         }
         finally { if (!server.HasExited) { server.Kill(true); await server.WaitForExitAsync(); } }
+    }
+    internal static void SeedTestState(string directory, ServerState state)
+    {
+        Directory.CreateDirectory(directory);
+        using SqliteStore store = RuntimeStore.Open(directory);
+        Dictionary<string, string> playerByLogin = new(StringComparer.Ordinal);
+        Dictionary<string, string> playerByToken = new(StringComparer.Ordinal);
+        Dictionary<string, string> sessionByPlayer = new(StringComparer.Ordinal);
+        store.InTransaction(tx =>
+        {
+            foreach (Account account in state.Accounts)
+            {
+                Session? session = state.Sessions.FirstOrDefault(s => s.Account == account.Id);
+                string gender = session?.Gender is "F" ? "F" : "M";
+                long? membership = account.MembershipUntil?.ToUnixTimeMilliseconds();
+                string playerId = tx.InsertRegisteredPlayer(account.Id, account.Nickname, gender, account.Salt, account.PasswordHash, 210000, membership);
+                playerByLogin[account.Id] = playerId;
+                tx.UpdatePlayer(playerId, account.Nickname, gender, account.Played, membership);
+                tx.UpsertStats(new PlayerStatsRow { PlayerId = playerId, Category = "riichi/4", RuleVersion = 1, Level = account.Ranks[0].Level, Points = account.Ranks[0].Points, Games = account.Ranks[0].Games, Rating = account.Ranks[0].Rating, Places = [.. account.Ranks[0].Places] });
+                tx.UpsertStats(new PlayerStatsRow { PlayerId = playerId, Category = "riichi/3", RuleVersion = 1, Level = account.Ranks[1].Level, Points = account.Ranks[1].Points, Games = account.Ranks[1].Games, Rating = account.Ranks[1].Rating, Places = [.. account.Ranks[1].Places] });
+            }
+            foreach (Session session in state.Sessions)
+            {
+                string playerId = session.Account.Length > 0 ? playerByLogin[session.Account]
+                    : tx.InsertGuestPlayer(session.GuestName, session.Gender is "F" ? "F" : "M", session.Token);
+                playerByToken[session.Token] = playerId;
+                string sessionId = tx.InsertSession(playerId, string.IsNullOrEmpty(session.OriginLobby) ? "L0000" : session.OriginLobby, session.Token);
+                sessionByPlayer[playerId] = sessionId;
+                tx.UpdateSession(playerId, string.IsNullOrEmpty(session.OriginLobby) ? "L0000" : session.OriginLobby, session.Token, session.PracticePanel, session.Room);
+            }
+            foreach (TableRecord table in state.Tables)
+            {
+                int players = table.Humans.Count;
+                tx.InsertTable(new TableRow
+                {
+                    TableId = table.Id, Rule = table.Rule, RuleVersion = table.RuleVersion,
+                    OptionsJson = JsonSerializer.Serialize(table.Options, ServerSettings.Json),
+                    Stage = table.Stage, Ranked = table.Ranked, OriginLobby = table.OriginLobby,
+                    ReservationType = table.ReservationType, TableKind = table.OriginLobby.Length > 0 ? "contest" : "practice",
+                    PlayerCount = players, Settled = false
+                });
+                for (int seat = 0; seat < players; ++seat)
+                {
+                    string token = table.Humans[seat];
+                    Session session = state.Sessions.First(s => s.Token == token);
+                    string display = session.Account.Length > 0 ? state.Accounts.First(a => a.Id == session.Account).Nickname : session.GuestName;
+                    tx.InsertSeat(new SeatRow { TableId = table.Id, Seat = seat, PlayerId = playerByToken[token], OccupantKind = "human", DisplayName = display });
+                }
+                for (int seq = 0; seq < table.Commands.Count; ++seq)
+                {
+                    MatchCommand command = table.Commands[seq];
+                    tx.AppendEvent(new TableEventRow
+                    {
+                        TableId = table.Id, Seq = seq, Kind = command.Kind, Seat = command.Kind == "action" ? command.Seat : null,
+                        ActionKind = command.Action?.Kind,
+                        ActionTilesJson = command.Action is null ? null : JsonSerializer.Serialize(command.Action.Tiles, ServerSettings.Json),
+                        WallJson = command.Wall is null ? null : JsonSerializer.Serialize(command.Wall, ServerSettings.Json)
+                    });
+                }
+                tx.UpsertCheckpoint(new CheckpointRow
+                {
+                    TableId = table.Id, CommandSeq = table.Commands.Count - 1, Stage = table.Stage,
+                    RemainingJson = JsonSerializer.Serialize(table.Remaining, ServerSettings.Json),
+                    ElapsedJson = JsonSerializer.Serialize(table.Elapsed, ServerSettings.Json),
+                    ReserveJson = JsonSerializer.Serialize(table.Reserve, ServerSettings.Json)
+                });
+                foreach (string token in table.Humans)
+                {
+                    Session session = state.Sessions.First(s => s.Token == token);
+                    session.Table = table.Id;
+                }
+            }
+            foreach (Session session in state.Sessions)
+            {
+                if (session.ResumeTokenHash.Length == 0) continue;
+                string playerId = playerByToken[session.Token];
+                int? seat = null; string? tableId = null;
+                if (session.Table.Length > 0)
+                {
+                    TableRecord? live = state.Tables.FirstOrDefault(t => t.Id == session.Table);
+                    int index = live?.Humans.IndexOf(session.Token) ?? -1;
+                    if (index >= 0) { tableId = session.Table; seat = index; }
+                }
+                tx.BindRecovery(playerId, sessionByPlayer[playerId], session.ResumeTokenHash, tableId, seat, null);
+            }
+        });
     }
     public static async Task<int> Main(string[] args)
     {
@@ -343,8 +337,8 @@ internal static partial class Program
             else if (args[i] == "--native-client") nativeClient = args[i + 1];
             else throw new ArgumentException("Unknown test option");
         }
-        try { VariantChecks.Scoring(); VariantChecks.Games(); Rules(oracle); await Integration(nativeClient);
-            await OriginLobbyChecks(nativeClient); await PlatformProtocolChecks(); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
+        try { SqliteStoreChecks.Run(); FifoSchedulerChecks.Run([]); await D03StoreChecks.Run(); await A01AuthChecks.Run(); await A03RecoveryChecks.Run(); VariantChecks.Scoring(); VariantChecks.Games(); Rules(oracle);             await Integration(nativeClient);
+            await OriginLobbyChecks(nativeClient); await OriginFifoChecks(); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
     }
 }

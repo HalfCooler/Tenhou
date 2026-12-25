@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15.0</LangVersion>
+    <RootNamespace>Tenhou.Server.Tests</RootNamespace>
+    <AssemblyName>Tenhou.Server.JsonToSqliteChecks</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <Compile Include="Program.cs" />
+    <Compile Include="JsonToSqliteChecks.cs" />
+    <Compile Include="../../tools/JsonToSqlite/MigrationEngine.cs" />
+    <Compile Include="../../src/Application/State.cs" />
+    <Compile Include="../../src/Rules/Contracts.cs" />
+    <Compile Include="../../src/Infrastructure/SqliteStore.cs" />
+    <Compile Include="../../src/Infrastructure/SqliteSchema.cs" />
+    <Compile Include="../../src/Infrastructure/SqliteRecords.cs" />
+    <EmbeddedResource Include="../../migrations/sqlite/*.sql" LogicalName="Tenhou.Server.Migrations.%(Filename)%(Extension)" />
+    <None Include="../../migrations/sqlite/*.sql" Link="migrations/sqlite/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -53,8 +53,8 @@ target_include_directories(tenhou_table PUBLIC src)
 target_compile_options(tenhou_table PRIVATE /W4 /WX /utf-8 /EHsc)
 target_link_libraries(tenhou_table PUBLIC tenhou_resources tenhou_replay tenhou_text miniaudio_impl ole32 gdiplus d3d11 dxgi d2d1 dwrite dxguid)
 add_library(tenhou_network STATIC src/network_protocol_wire.cpp src/network_protocol.cpp src/network_protocol_lobby.cpp
-        src/network_client.cpp src/platform_wire.cpp src/online_game.cpp src/online_actions.cpp src/replay_archive.cpp
-        src/offline_lobby.cpp src/variant_state.cpp)
+        src/network_client.cpp src/local_credentials.cpp src/online_game.cpp src/online_actions.cpp
+        src/replay_archive.cpp src/offline_lobby.cpp src/variant_state.cpp)
 target_include_directories(tenhou_network PUBLIC src)
 target_include_directories(tenhou_network SYSTEM PRIVATE vendor)
 target_compile_definitions(tenhou_network PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)

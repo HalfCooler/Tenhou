@@ -267,7 +267,8 @@ namespace tenhou {
                 view.OnGameEvent(message, snapshot);
                 view.Update(snapshot);
             };
-            receive("<HELO uname=\"TENHOU-PLATFORM\" version=\"1\" caps=\"origin-lobby\" />");
+            receive("<HELO uname=\"NoName\" PF4=\"0,0,1500,0,0,0,0,0,0,0,0,0,0,0\" PF3=\"0,0,1500,0,0,0,0,0,0,0,0,0,0\" />");
+            receive("<LN n=\"0\" j=\"0\" g=\"0\" />");
             receive("<CHAT lobby=\"C00112233\" epoch=\"1\" seated=\"1\" />");
             receive("<RESTORE />");
             receive("<UN n0=\"A\" n1=\"B\" n2=\"C\" n3=\"D\" sx=\"MMMM\" />");
@@ -280,8 +281,11 @@ namespace tenhou {
             const HWND settlement = GetDlgItem(view.window_, 5400);
             if (view.sequencer_.displaying() || !view.sequencer_.show_results() || !IsWindowVisible(settlement))
                 throw std::runtime_error("Recovered contest result did not use the live snapshot");
-            session.SubmitLobby(session.snapshot.lobby_revision, "return");
-            receive("<CHAT lobby=\"C00112233\" epoch=\"1\" seated=\"0\" />");
+            const auto returned = session.SubmitLobby(session.snapshot.lobby_revision, "return");
+            if (returned.size() != 1 || returned.front().rfind("<HELO ", 0) != 0)
+                throw std::runtime_error("Self-hosted return did not send origin HELO");
+            receive("<HELO uname=\"NoName\" PF4=\"0,0,1500,0,0,0,0,0,0,0,0,0,0,0\" PF3=\"0,0,1500,0,0,0,0,0,0,0,0,0,0\" />");
+            receive("<LN n=\"0\" j=\"0\" g=\"0\" />");
             if (session.snapshot.phase != LobbyPhase::Lobby || session.snapshot.last_settlement.receipts.empty() ||
                 view.sequencer_.show_results() || IsWindowVisible(settlement))
                 throw std::runtime_error("The recovered contest result stayed visible after return");
@@ -409,6 +413,64 @@ namespace tenhou {
                 require(live.actions.pending == "dingque" && view.keyboard_button_ == -1,
                         "Space release did not submit the focused suit action once");
             }
+            view.Disconnect();
+        }
+
+        static void XmlOnlineSequence(const HWND parent, const std::filesystem::path &resources) {
+            LobbyView view(parent, resources / "presentation-test.ini", [](const std::string &) {});
+            view.ConfigureArtwork(resources, 1440);
+            view.sequencer_.set_sound_enabled(false);
+            view.sequencer_.set_animation_enabled(true);
+            view.Show(true);
+            LobbySession session;
+            session.official = session.interactive_games = session.recover_games = true;
+            session.Connected("ID00000000-00000000", 'M');
+            const auto receive = [&](const char *wire) {
+                const auto msg = ParseNetworkMessage(wire, true);
+                const auto replies = session.Receive(msg);
+                const_cast<LobbySnapshot &>(view.client_->snapshot()) = session.snapshot;
+                view.OnGameEvent(msg, session.snapshot);
+                view.Update(session.snapshot);
+                return replies;
+            };
+            const auto require = [](const bool ok, const char *message) { if (!ok) throw std::runtime_error(message); };
+            receive("<HELO uname=\"Player\" PF4=\"9,0,1500,0,0,0,0,0,0,0,0,0,0,0\" />");
+            receive("<LN n=\"A1A1A1A\" j=\"112A\" g=\"112A\" />");
+            require(receive("<GO type=\"9\" lobby=\"0\" />") == std::vector<std::string>{"<GOK />"},
+                    "XML GO did not reply GOK");
+            receive("<UN n0=\"A\" n1=\"B\" n2=\"C\" n3=\"D\" />");
+            require(receive("<TAIKYOKU oya=\"0\" />") == std::vector<std::string>{"<NEXTREADY />"},
+                    "XML TAIKYOKU did not reply NEXTREADY");
+            require(view.match_intro_->Active(), "XML first-hand preparation was skipped");
+            view.match_intro_->Finish();
+            receive("<INIT seed=\"0,0,0,1,1,52\" ten=\"250,250,250,250\" oya=\"0\" "
+                    "hai=\"0,4,8,12,16,20,24,28,32,36,40,44,48\" />");
+            require(view.sequencer_.opening().Active(), "Visible XML INIT was silenced");
+            view.sequencer_.opening().Cancel();
+            receive("<T56 />");
+            receive("<D56 />");
+            view.ClearPresentationQueue();
+            view.table_.CancelAnimation();
+            view.Update(session.snapshot);
+            receive("<U />");
+            const auto after_draw = session.snapshot.game.events;
+            receive("<e60 />");
+            require(view.sequencer_.displaying() && view.sequencer_.displayed().game.events == after_draw &&
+                        view.sequencer_.queue().size() == 1,
+                    "XML packet burst lost the presentation queue");
+            view.ClearPresentationQueue();
+            view.Update(session.snapshot);
+            receive("<REINIT seed=\"0,0,0,1,1,52\" ten=\"250,250,250,250\" oya=\"0\" "
+                    "hai=\"0,4,8,12,16,20,24,28,32,36,40,44,48\" kawa1=\"60\" />");
+            require(view.sequencer_.queue().empty() && !view.table_.Animating() && !view.sequencer_.opening().Active(),
+                    "REINIT replayed historical table animation");
+            require(session.snapshot.actions.pending.empty(), "REINIT left a pending confirmed action");
+            auto &silent = const_cast<LobbySnapshot &>(view.client_->snapshot());
+            silent.recovering = silent.silent_recovery = true;
+            view.OnGameEvent(ParseNetworkMessage("<W />", true), silent);
+            require(!view.table_.Animating() && view.sequencer_.queue().empty(),
+                    "Silent recovery presented a live XML event");
+            silent.recovering = silent.silent_recovery = false;
             view.Disconnect();
         }
         static void Run(const HWND parent, const std::filesystem::path &resources) {
@@ -980,6 +1042,7 @@ int main(const int argc, char **argv) {
         Settlement(parent); SettlementPresentationCheck::Run(parent); SettlementPresentationCheck::RiichiEntrance(parent);
         Guobiao(parent, argv[1]);
         LobbyPresentationCheck::OfficialCalls(parent, argv[1]);
+        LobbyPresentationCheck::XmlOnlineSequence(parent, argv[1]);
         LobbyPresentationCheck::OfficialPracticeExitStopsOpening(parent, argv[1]);
         LobbyPresentationCheck::RecoveredContestReturn(parent, argv[1]);
         LobbyPresentationCheck::ProtocolOpening(parent, argv[1], "sichuan-bloodbattle");

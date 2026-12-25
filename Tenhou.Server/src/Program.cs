@@ -45,7 +45,7 @@ public static class Program
             RuleRegistry rules = new(); rules.Register(new RiichiRuleSet()); rules.Register(new SichuanRuleSet()); rules.Register(new GuobiaoRuleSet());
             PresentationRegistry presentations = new(); presentations.Register("riichi-v1", values => new RiichiPresentation(values));
             presentations.Register("mahjong-v1", values => new VariantPresentation(values));
-            using JsonStore store = new(settings.DataDirectory);
+            using SqliteStore store = RuntimeStore.Open(settings.DataDirectory);
             Platform platform = new(settings, store, rules, presentations);
             using CancellationTokenSource shutdown = new();
             ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; shutdown.Cancel(); };

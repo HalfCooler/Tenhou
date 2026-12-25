@@ -43,6 +43,7 @@ namespace tenhou {
         std::string TrimmedHost() const;
         unsigned ParsedPort() const;
         bool HasValidOfficialId() const;
+        bool HasValidLocalId() const;
 
         struct LoginValidation {
             std::optional<ConnectionOptions> options;

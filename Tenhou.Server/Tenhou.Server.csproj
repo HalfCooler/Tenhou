@@ -13,6 +13,7 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
   </PropertyGroup>
   <PropertyGroup Condition="'$(BuildTests)' == 'true'">
     <StartupObject>Tenhou.Server.Tests.Program</StartupObject>
@@ -35,7 +36,11 @@
              Link="wwwroot/assets/shadows/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <Compile Include="src/**/*.cs" />
+    <EmbeddedResource Include="migrations/sqlite/*.sql" LogicalName="Tenhou.Server.Migrations.%(Filename)%(Extension)" />
+    <None Include="migrations/sqlite/*.sql" Link="migrations/sqlite/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="server.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="manage-server.ps1;start-server.cmd;stop-server.cmd;start-lan.cmd;start-lan.ps1"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

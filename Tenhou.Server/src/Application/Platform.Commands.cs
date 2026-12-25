@@ -14,112 +14,63 @@ public sealed partial class Platform
     private void Command(Session session, WireMessage message, string raw)
     {
         string tag = message.Tag; Presence current = presence[session.Token];
-        if (tag == "SWITCHPANEL")
+        if (tag is "SWITCHPANEL" or "CATALOG" or "ROOMREAD" or "SETNAME")
         {
-            bool origin = message.Get("panel") switch
-            {
-                "ranked" => true,
-                "practice" => false,
-                _ => throw new ArgumentException("Invalid lobby panel")
-            };
-            string error = session.Table.Length != 0 || current.Queued || current.Reservations.Count != 0 ? "BUSY"
-                : origin && session.Room != 0 ? "LEAVE_FIRST" : "";
-            if (error.Length == 0)
-            {
-                current.Origin = origin;
-                current.LobbyEpoch = 1;
-                session.PracticePanel = !origin;
-                Save();
-            }
-            Send(session.Token, Wire.Encode("PANEL", ("panel", current.Origin ? "ranked" : "practice"), ("reason", error)));
-            if (error.Length == 0)
-            {
-                if (!origin && current.Peer is Peer peer) Catalog(peer);
-                Lobby(session);
-            }
+            RejectUnsupported(session, "UNSUPPORTED_COMMAND");
             return;
         }
         if (tag == "LOGOUT")
         {
             if (session.Table.Length != 0) throw new ArgumentException("Match is still attached");
             session.ResumeTokenHash = "";
-            current.Reservations.Clear();
+            if (current.Origin) CancelAllOriginFifo(sessions[session.Token]);
+            else current.Reservations.Clear();
             Peer logoutPeer = current.Peer ?? throw new ArgumentException("Authentication required");
             Disconnected(logoutPeer);
             logoutPeer.Send(Wire.Encode("LOGGEDOUT"));
             return;
         }
-        if (tag == "SETNAME")
+        if (OriginCommand(session, message)) return;
+        if (tag is "ROOMCREATE" or "ROOMJOIN" or "ROOMLEAVE" or "ROOMCLOSE" or "SETROOM" or "JOIN")
         {
-            string name = message.Get("name").Trim();
-            if (session.Account.Length == 0 && session.Table.Length == 0 && session.Room == 0 &&
-                name.Length is > 0 and <= 10 && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '-'))
-                session.GuestName = name;
+            RejectUnsupported(session, "UNSUPPORTED_COMMAND");
             return;
         }
-        if (tag == "ROOMREAD")
-        {
-            if (session.Room != 0) RoomSnapshot(session);
-            return;
-        }
-        if (current.Origin && OriginCommand(session, message)) return;
-        if (tag is "ROOMCREATE" or "ROOMJOIN" or "ROOMLEAVE" or "ROOMCLOSE" or "SETROOM")
-        { RoomCommand(session, message, raw); return; }
         if (tag == "PRESENTATION") { current.Presentation = true; return; }
         if (tag == "GETREPLAY") { SendReplay(session, message); return; }
         if (tag == "CHAT")
         {
-            const string prefix = "%2Flobby%20";
-            string text = message.Get("text");
-            if (!text.StartsWith(prefix, StringComparison.Ordinal) || text[prefix.Length..] != session.Room.ToString(CultureInfo.InvariantCulture))
-                throw new ArgumentException("Use confirmed room membership");
-            if (session.Table.Length == 0) Lobby(session); return;
-        }
-        if (tag == "JOIN")
-        {
-            if (message.Attributes.Count == 0) { if (session.Table.Length == 0) current.Queued = false; return; }
-            if (session.Table.Length != 0 || current.Queued) throw new ArgumentException("Already queued or playing");
-            int[] fields = message.Get("t").Split(',').Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray();
-            if (fields.Length != 2 || fields[0] != session.Room) throw new ArgumentException("Room mismatch");
-            int flags;
-            if (session.Room != 0)
-            {
-                Room room = rooms[session.Room];
-                if (message.Int("revision", 1) != room.Revision) { Send(session.Token, Wire.Encode("QUEUEREJECT", ("code", "REVISION_CONFLICT"))); RoomSnapshot(session); return; }
-                if (sessions.Values.Any(s => s.Room == session.Room && s.Table.Length > 0))
-                { Send(session.Token, Wire.Encode("QUEUEREJECT", ("code", "IN_PROGRESS"))); return; }
-                flags = presentations.Create(rules.Get(room.Rule).Descriptor, room.Options).DisplayFlags;
-            }
-            else
-            {
-                if (!queues.TryGetValue(fields[1], out QueueDefinition? queue)) throw new ArgumentException("Unknown queue");
-                flags = presentations.Create(rules.Get(queue.Rule).Descriptor, queue.Options).DisplayFlags;
-            }
-            current.Queue = fields[1]; current.Queued = true; current.QueuedAt = Now; current.Order = ++order;
-            Send(session.Token, Wire.Encode("QUEUED", ("room", session.Room), ("type", flags))); Matchmake(); return;
+            RejectUnsupported(session, "UNSUPPORTED_COMMAND");
+            return;
         }
         if (tag == "BYE")
         {
             if (session.Table.Length == 0 || !tables[session.Table].Match.IsComplete) throw new ArgumentException("Match is not complete");
             string id = session.Table; session.Table = "";
-            if (sessions.Values.All(s => s.Table != id)) tables.Remove(id);
+            if (originFifos.TryGetValue(session.OriginLobby, out FifoScheduler? fifo)) fifo.LeaveSeat(session.Token);
+            if (sessions.Values.All(s => s.Table != id)) ReleaseOriginTable(id);
             Save();
-            if (current.Origin) Lobby(session);
+            Lobby(session);
             return;
         }
         if (session.Table.Length == 0 && current.Exited && tag is "D" or "N" or "REACH" or "GOK" or "STARTREADY" or "NEXTREADY") return;
         if (session.Table.Length == 0) throw new ArgumentException("No active table");
         Table table = tables[session.Table]; int seat = table.Record.Humans.IndexOf(session.Token);
-        if (tag is "EXIT" or "EXITVOTE") { ExitCommand(table, session, message); return; }
+        if (tag is "EXIT" or "EXITVOTE") { RejectUnsupported(session, "UNSUPPORTED_COMMAND"); return; }
         // Idempotent barriers tolerate a late animation completion after recovery.
         if (tag is "GOK" or "STARTREADY" or "NEXTREADY")
         {
+            if (tag == "GOK" && CompleteOriginRestoreGok(session))
+            {
+                SendReadyAck(session, table, tag);
+                return;
+            }
             if (tag == "NEXTREADY" && table.Match.HandEnded && table.Record.Stage == "play")
             { table.Record.Stage = "next"; table.Ready.Clear(); }
             if (tag == "NEXTREADY" && table.Record.Stage == "intro") table.Ready.Add(session.Token);
             if ((tag == "GOK" && table.Record.Stage == "gok") || (tag == "STARTREADY" && table.Record.Stage == "prepare")
                 || (tag == "NEXTREADY" && table.Record.Stage == "next")) table.Ready.Add(session.Token);
-            Send(session.Token, Wire.Encode("READYACK", ("table", table.Record.Id), ("kind", tag)));
+            SendReadyAck(session, table, tag);
             return;
         }
         if (table.Paused) { Restore(table, session.Token, handshake: false); return; }
@@ -167,6 +118,15 @@ public sealed partial class Platform
             table.Record.Reserve[seat] = Math.Max(0, table.Record.Reserve[seat] - Math.Max(0, spent - BaseTime(table)));
         }
         Apply(table, seat, action); Save(); Flush(table);
+    }
+    private void RejectUnsupported(Session session, string code)
+    {
+        Send(session.Token, Wire.Encode("ERR", ("code", "400"), ("text", code)));
+    }
+    private void SendReadyAck(Session session, Table table, string tag)
+    {
+        if (presence[session.Token].Peer is Peer peer && peer.Browser) return;
+        Send(session.Token, Wire.Encode("READYACK", ("table", table.Record.Id), ("kind", tag)));
     }
     private void RoomCommand(Session session, WireMessage message, string raw)
     {
@@ -299,7 +259,7 @@ public sealed partial class Platform
     private void EndExit(Table table)
     {
         foreach (string token in table.Record.Humans) { sessions[token].Table = ""; presence[token].Exited = true; presence[token].Queued = false; }
-        tables.Remove(table.Record.Id); Save(); Broadcast(table, Wire.Encode("TABLEEND", ("table", table.Record.Id), ("reason", "exit")));
+        ReleaseOriginTable(table.Record.Id); Save(); Broadcast(table, Wire.Encode("TABLEEND", ("table", table.Record.Id), ("reason", "exit")));
         foreach (string token in table.Record.Humans) Lobby(sessions[token]);
     }
 }

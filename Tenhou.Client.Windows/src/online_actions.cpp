@@ -1,7 +1,5 @@
 #include "online_actions.hpp"
 #include "network_protocol.hpp"
-#include "platform_wire.hpp"
-#include "table_event.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -258,6 +256,8 @@ namespace tenhou {
             snapshot.pending.clear();
             snapshot.choices.clear();
             pending_ = {};
+            if (!after.awaiting_context)
+                Offer(after, static_cast<unsigned>(AttributeNumber(m, "t", 0)));
             return;
         }
         // Official Tenhou sends PROF before the final AGARI/RYUUKYOKU(owari); keep pending action intact until result.
@@ -288,7 +288,7 @@ namespace tenhou {
             snapshot.pending.clear();
             pending_ = {};
         }
-        if (!Decisive(tag)) return;
+        if (!Decisive(tag) && tag != "REACH") return;
         ++snapshot.revision;
         snapshot.choices.clear();
         if (tag == "GO") {
@@ -306,114 +306,6 @@ namespace tenhou {
         }
         (void) before;
         Offer(after, hint);
-    }
-
-    void OnlineActions::OfferStructured(const StructuredActionWindow &window) {
-        auto &choices = snapshot.choices;
-        choices.clear();
-        for (const auto &option: window.actions) {
-            std::string label = option.kind;
-            for (int tile: option.tile_ids)
-                label += " " + TileLabel(tile) + " [" + std::to_string(tile) + "]";
-            choices.push_back({
-                option.kind,
-                std::move(label),
-                option.tile_ids,
-                {EncodePlatformStructuredAction(window.match_id, window.window_id, option.kind, option.tile_ids)}
-            });
-        }
-    }
-
-    void OnlineActions::ReceiveStructured(const TableEvent &ev, const OnlineState &after) {
-        if (!snapshot.enabled) return;
-        const auto local_seat = [&](const int abs) { return (abs - after.viewer_seat + 4) % 4; };
-        if (ev.kind == TableEventKind::MatchSnapshot) {
-            ++snapshot.revision;
-            snapshot.pending.clear();
-            snapshot.choices.clear();
-            pending_ = {};
-            if (!ev.snapshot) return;
-            const auto &snap = *ev.snapshot;
-            if (snap.stage == "gok") {
-                snapshot.pending = "gok";
-                pending_ = {"gok", "gok", {}, {}};
-                return;
-            }
-            if (snap.stage == "next" || (after.ended && !after.complete)) {
-                snapshot.choices.push_back({"next", "next", {}, {EncodePlatformBarrier("RequestNextRound", snap.match_id)}});
-                return;
-            }
-            if (snap.action_window && !after.ended && !after.complete) {
-                OfferStructured(*snap.action_window);
-            }
-            return;
-        }
-        if (ev.kind == TableEventKind::ActionWindowOpened) {
-            ++snapshot.revision;
-            snapshot.pending.clear();
-            pending_ = {};
-            snapshot.choices.clear();
-            if (!after.ended && !after.complete) OfferStructured(ev.action_window);
-            return;
-        }
-        if (ev.kind == TableEventKind::MatchAssigned) {
-            ++snapshot.revision;
-            snapshot.choices.clear();
-            snapshot.pending = "gok";
-            pending_ = {"gok", "gok", {}, {}};
-            return;
-        }
-        if (ev.kind == TableEventKind::MatchIntroStarted) {
-            ++snapshot.revision;
-            snapshot.choices.clear();
-            snapshot.pending = "intro";
-            pending_ = {"intro", "intro", {}, {}};
-            return;
-        }
-        if (ev.kind == TableEventKind::MatchEnded) {
-            ++snapshot.revision;
-            snapshot.pending.clear();
-            snapshot.choices.clear();
-            pending_ = {};
-            return;
-        }
-        const bool decisive = ev.kind == TableEventKind::RoundStarted || ev.kind == TableEventKind::TileDrawn ||
-                              ev.kind == TableEventKind::TileDiscarded || ev.kind == TableEventKind::MeldResolved ||
-                              ev.kind == TableEventKind::WinningHandSettled || ev.kind == TableEventKind::DrawSettled;
-        if (!decisive) return;
-        if (!snapshot.pending.empty()) {
-            const auto &kind = pending_.kind;
-            if (kind == "next" && ev.kind != TableEventKind::RoundStarted && !after.complete) {
-                snapshot.choices.clear();
-                return;
-            }
-            if ((kind == "discard" || kind == "riichi") && !after.ended) {
-                if (ev.kind != TableEventKind::TileDiscarded || local_seat(ev.seat) != 0 ||
-                    !ev.tile_id || *ev.tile_id != pending_.tiles.front())
-                    Fail("server did not confirm requested discard");
-            }
-            if ((kind == "chi" || kind == "pon" || kind == "open_kan" || kind == "closed_kan" ||
-                 kind == "added_kan" || kind == "nuki") &&
-                ev.kind == TableEventKind::MeldResolved && local_seat(ev.meld.seat) == 0) {
-                if (kind != ev.meld.kind_name) Fail("server confirmed another meld kind");
-                for (int t: pending_.tiles)
-                    if (std::find(ev.meld.tile_ids.begin(), ev.meld.tile_ids.end(), t) == ev.meld.tile_ids.end())
-                        Fail("server confirmed another meld selection");
-            }
-            if ((kind == "gok" || kind == "intro") && ev.kind != TableEventKind::RoundStarted)
-                Fail("expected RoundStarted after match entry");
-            if ((kind == "closed_kan" || kind == "added_kan" || kind == "nuki") && !after.ended &&
-                (ev.kind != TableEventKind::MeldResolved || local_seat(ev.meld.seat) != 0))
-                Fail("expected own kan confirmation");
-            if (kind == "tsumo" && !after.ended) Fail("expected result after tsumo");
-            snapshot.pending.clear();
-            pending_ = {};
-        }
-        ++snapshot.revision;
-        snapshot.choices.clear();
-        if (after.ended && !after.complete) {
-            snapshot.choices.push_back({"next", "next", {}, {EncodePlatformBarrier("RequestNextRound", ev.match_id)}});
-        }
     }
 
     std::vector<std::string> OnlineActions::Submit(const std::uint64_t revision, const std::size_t index) {

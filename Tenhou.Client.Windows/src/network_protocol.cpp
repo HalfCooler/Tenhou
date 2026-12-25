@@ -1,7 +1,5 @@
 #include "network_protocol_internal.hpp"
 #include "monotonic_clock.hpp"
-#include "platform_wire.hpp"
-#include "table_event.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -21,17 +19,16 @@ namespace tenhou {
     std::vector<std::string> LobbySession::Connected(const std::string &identity, const char gender, const std::uint64_t revision) {
         if (match_games && (!interactive_games || observe_games)) Fail(
             "Matchmaking requires local interactive mode without read-only observation");
-        // The fixed original accepts NoName or a 19-character registered ID, not arbitrary guest names.
-        const bool registered = identity.size() == 19 && identity.compare(0, 2, "ID") == 0 &&
-                                std::all_of(identity.begin(), identity.end(), [](const char c) {
-                                    return (Letter(c) && c != '_') || Digit(c) || c == '-';
+        // Origin Windows login accepts NoName or a 19-character registered ID on both official and self-hosted paths.
+        const bool registered = identity.size() == 19 && identity.compare(0, 2, "ID") == 0 && identity[10] == '-' &&
+                                std::all_of(identity.begin() + 2, identity.begin() + 10, [](const char c) {
+                                    return (Letter(c) && c != '_') || Digit(c);
+                                }) &&
+                                std::all_of(identity.begin() + 11, identity.end(), [](const char c) {
+                                    return (Letter(c) && c != '_') || Digit(c);
                                 });
-        const bool local_account = require_native && identity.size() >= 3 && identity.size() <= 32 && std::all_of(
-                                       identity.begin(), identity.end(), [](const char c) {
-                                           return Letter(c) || Digit(c) || c == '-';
-                                       });
-        if ((identity != "NoName" && !registered && !local_account) || (gender != 'M' && gender != 'F'))
-            Fail("请输入本机账号，或使用 NoName 访客登录");
+        if ((identity != "NoName" && !registered) || (gender != 'M' && gender != 'F'))
+            Fail("请输入 19 位登录 ID 或 NoName");
         snapshot = {};
         game_ = {};
         actions_ = {};
@@ -41,7 +38,7 @@ namespace tenhou {
         snapshot.phase = LobbyPhase::AwaitHelo;
         rejoin_received_ = recovery_go_ = false;
         official_start_ready_ = false;
-        official_profile_dirty_ = official;
+        official_profile_dirty_ = official || require_native;
         official_identity_ = identity;
         official_gender_ = gender;
         actions_.snapshot.revision = revision;
@@ -49,11 +46,14 @@ namespace tenhou {
         snapshot.recovering = resume_connection;
         snapshot.silent_recovery = silent_recovery;
         snapshot.official = official;
+        snapshot.native_service = require_native && !official;
         snapshot.matchmaking = match_games;
         snapshot.lobby_revision = revision;
         room_ = origin_epoch_ = origin_request_ = 0;
         official_profile_type_ = -1;
-        const auto game_id = official && !official_game_id.empty() ? " gpid=\"" + Escape(official_game_id) + "\"" : "";
+        const auto game_id = (official || require_native) && !official_game_id.empty()
+                                 ? " gpid=\"" + Escape(official_game_id) + "\""
+                                 : "";
         return {"<HELO name=\"" + Escape(identity) + "\"" + game_id + " sx=\"" + gender + "\" tid=\"w0\" />"};
     }
 
@@ -62,136 +62,6 @@ namespace tenhou {
         auto replies = next.Apply(message);
         *this = std::move(next);
         return replies;
-    }
-
-    std::vector<std::string> LobbySession::ReceiveStructured(const TableEvent &event) {
-        auto next = *this;
-        auto replies = next.ApplyStructured(event);
-        *this = std::move(next);
-        return replies;
-    }
-
-    std::vector<std::string> LobbySession::ApplyStructured(const TableEvent &ev) {
-        if (snapshot.phase == LobbyPhase::Disconnected || snapshot.phase == LobbyPhase::Error ||
-            snapshot.phase == LobbyPhase::Resolving || snapshot.phase == LobbyPhase::Connecting)
-            Fail("Message outside connected session");
-        ++snapshot.received;
-        snapshot.last_tag = ev.type;
-        const auto phase = snapshot.phase;
-        auto mark_complete = [&]() {
-            snapshot.phase = LobbyPhase::MatchComplete;
-            snapshot.last_settlement = game_.state.settlement;
-            snapshot.last_result_red = (game_.state.type & 2) == 0;
-            snapshot.last_result_dealer = game_.state.dealer;
-            snapshot.last_result_honba = game_.state.honba;
-            snapshot.last_result_sticks = game_.state.sticks;
-            for (int i = 0; i < 4; ++i) snapshot.last_result_names[i] = game_.state.players[i].name;
-            if (phase != LobbyPhase::MatchComplete) {
-                ++snapshot.lobby_revision;
-                snapshot.match_result = "Match complete | " + game_.state.result;
-                for (int i = 0; i < 4; ++i)
-                    snapshot.match_result += " | Seat " + std::to_string(i) + ": " +
-                                             std::to_string(game_.state.players[i].score);
-                if (!game_.state.final_scores.empty())
-                    snapshot.match_result += " | Final scores / points: " + game_.state.final_scores;
-            }
-        };
-
-        if (ev.kind == TableEventKind::ActionClockChanged) return {};
-        if (ev.kind == TableEventKind::MatchPaused) {
-            snapshot.table_paused = ev.paused;
-            if (game_.state.started) {
-                game_.ReceiveStructured(ev);
-                snapshot.game = game_.state;
-            }
-            return {};
-        }
-        if (ev.kind == TableEventKind::MatchSnapshot) {
-            if (!ev.snapshot) Fail("Empty MatchSnapshot");
-            const auto &snap = *ev.snapshot;
-            snapshot.structured_riichi = true;
-            snapshot.variant_active = false;
-            snapshot.variant_state.clear();
-            snapshot.exit_table = snap.match_id;
-            snapshot.exit_allowed = snap.assigned.exit_allowed;
-            snapshot.ranked = snap.assigned.ranked;
-            snapshot.exit_pending = false;
-            snapshot.table_paused = snap.paused;
-            snapshot.native_window = snap.action_window ? snap.action_window->window_id : 0;
-            snapshot.match_type = snap.assigned.reservation_type ? snap.assigned.reservation_type : snap.assigned.display_flags;
-            if (snapshot.origin_lobby) {
-                snapshot.origin_lobby->Cancel();
-                snapshot.origin_pending.clear();
-                snapshot.origin_error.clear();
-            }
-            game_.ReceiveStructured(ev);
-            actions_.ReceiveStructured(ev, game_.state);
-            snapshot.game = game_.state;
-            snapshot.actions = actions_.snapshot;
-            snapshot.recovering = false;
-            resume_connection = false;
-            if (snap.stage == "complete" || game_.state.complete) {
-                mark_complete();
-                return {};
-            }
-            snapshot.phase = LobbyPhase::Game;
-            if (interactive_games && snap.stage == "gok")
-                return {EncodePlatformBarrier("AcknowledgeMatchAssignment", snap.match_id)};
-            if (interactive_games && snap.stage == "intro")
-                return {EncodePlatformBarrier("AcknowledgeMatchIntro", snap.match_id)};
-            return {};
-        }
-        if (ev.kind == TableEventKind::MatchAssigned) {
-            if (match_games && !snapshot.recovering && phase != LobbyPhase::Matching && phase != LobbyPhase::Cancelling)
-                Fail("MatchAssigned outside an active match request");
-            if (snapshot.origin_lobby) {
-                if (ev.assigned.lobby != snapshot.lobby || !snapshot.origin_lobby->Reserved(ev.assigned.reservation_type))
-                    Fail("MatchAssigned did not select a confirmed reservation");
-                snapshot.origin_lobby->Cancel();
-                snapshot.origin_pending.clear();
-                snapshot.origin_error.clear();
-            }
-            snapshot.structured_riichi = true;
-            snapshot.variant_active = false;
-            snapshot.variant_state.clear();
-            snapshot.exit_table = ev.assigned.match_id;
-            snapshot.exit_allowed = ev.assigned.exit_allowed;
-            snapshot.ranked = ev.assigned.ranked;
-            snapshot.exit_pending = false;
-            snapshot.target_lobby.clear();
-            snapshot.match_type = ev.assigned.reservation_type ? ev.assigned.reservation_type : ev.assigned.display_flags;
-            ++snapshot.lobby_revision;
-            game_.ReceiveStructured(ev);
-            actions_.ReceiveStructured(ev, game_.state);
-            snapshot.game = game_.state;
-            snapshot.actions = actions_.snapshot;
-            snapshot.phase = snapshot.recovering ? LobbyPhase::AwaitRecovery : LobbyPhase::Game;
-            if (interactive_games && !snapshot.recovering)
-                return {EncodePlatformBarrier("AcknowledgeMatchAssignment", ev.match_id)};
-            return {};
-        }
-        if (ev.kind == TableEventKind::ActionWindowOpened) {
-            if (phase != LobbyPhase::Game && phase != LobbyPhase::AwaitRecovery)
-                Fail("ActionWindowOpened outside active game");
-            snapshot.native_window = ev.action_window.window_id;
-            actions_.ReceiveStructured(ev, game_.state);
-            snapshot.actions = actions_.snapshot;
-            return {};
-        }
-        if (phase != LobbyPhase::Game && phase != LobbyPhase::AwaitRecovery &&
-            !(phase == LobbyPhase::MatchComplete && ev.kind == TableEventKind::MatchEnded))
-            Fail("Structured game event outside active game");
-        game_.ReceiveStructured(ev);
-        actions_.ReceiveStructured(ev, game_.state);
-        snapshot.game = game_.state;
-        snapshot.actions = actions_.snapshot;
-        if (match_games && game_.state.complete &&
-            (ev.kind == TableEventKind::MatchEnded || phase == LobbyPhase::MatchComplete)) {
-            mark_complete();
-        }
-        if (ev.kind == TableEventKind::MatchIntroStarted && interactive_games && !snapshot.recovering)
-            return {EncodePlatformBarrier("AcknowledgeMatchIntro", ev.match_id)};
-        return {};
     }
 
     std::vector<std::string> LobbySession::Apply(const NetworkMessage &message) {
@@ -223,35 +93,24 @@ namespace tenhou {
         }
         if (tag == "BYE" && !message.attributes.count("who")) Fail("Server ended session (BYE)");
         const auto phase = snapshot.phase;
-        const auto previous_room = official && tag == "CHAT" ? snapshot.lobby : std::string{};
-        if (official && ApplyOfficialLobby(message)) {
+        const bool origin_profile = official || snapshot.native_service;
+        const auto previous_room = origin_profile && tag == "CHAT" ? snapshot.lobby : std::string{};
+        if (origin_profile && ApplyOfficialLobby(message)) {
             if (!previous_room.empty() && previous_room != snapshot.lobby)
                 return {RequestOfficialProfile(snapshot.origin_lobby->ranked() ?
                     static_cast<int>(preferred_monthly_profile) : -1)};
             return {};
         }
+        if (tag == "SESSION" || tag == "CAPS" || tag == "RESUME" || tag == "RESUMEREJECTED")
+            Fail("Self-hosted login rejected platform session fallback");
         if (snapshot.native_service) {
             if (origin_lobby && ApplyOriginLobby(message)) return {};
-            if (tag == "PANEL") {
-                const auto panel = Attribute(message, "panel");
-                const auto reason = Attribute(message, "reason");
-                if (panel != "ranked" && panel != "practice") Fail("Invalid platform lobby panel");
-                snapshot.native_pending.clear();
-                if (!reason.empty()) {
-                    snapshot.native_error = snapshot.origin_error = reason;
-                    return {};
-                }
-                origin_lobby = panel == "ranked";
-                snapshot.origin_lobby.reset();
-                snapshot.origin_error.clear();
-                snapshot.native_error.clear();
-                snapshot.target_lobby.clear();
-                snapshot.room_settings.clear();
-                snapshot.phase = LobbyPhase::AwaitLobby;
-                origin_epoch_ = room_ = 0;
-                ++snapshot.lobby_revision;
-                return {};
-            }
+            if (tag == "PANEL" || tag == "SWITCHPANEL")
+                Fail("Self-hosted ranked lobby rejected platform panel switch");
+            if (tag == "CATALOGBEGIN" || tag == "CATALOGEND" || tag == "RULE" || tag == "RULEFIELD" ||
+                tag == "RULECHOICE" || tag == "QUEUEDEF" || tag == "ROOM" || tag == "QUEUED" ||
+                tag == "QUEUEREJECT" || tag == "ACCEPT" || tag == "REJECT" || tag == "READYREQUEST")
+                Fail("Self-hosted ranked lobby rejected platform catalog or room frames");
             if (tag == "READYACK") {
                 // STARTREADY can be acknowledged after the initial VSTATE offers.
                 // Only NEXTREADY consumes an action; opening acknowledgements do not.
@@ -549,7 +408,6 @@ namespace tenhou {
                 actions_.snapshot.revision = revision;
                 snapshot.game = {};
                 snapshot.actions = actions_.snapshot;
-                snapshot.structured_riichi = false;
                 snapshot.exit_table.clear();
                 snapshot.phase = LobbyPhase::Lobby;
                 snapshot.target_lobby.clear();
@@ -588,21 +446,16 @@ namespace tenhou {
         }
         if (tag == "REINIT" && !recover_games) Fail("Online rejoin is not supported in this stage");
         if ((observe_games || interactive_games) && OnlineGame::Handles(tag)) {
-            // After official mid-game <BYE />, ignore stale in-flight game frames until <HELO> reopens the lobby.
-            if (official && phase == LobbyPhase::AwaitReturn) return {};
+            // After origin mid-game <BYE />, ignore stale in-flight game frames until <HELO> reopens the lobby.
+            if ((official || snapshot.native_service) && phase == LobbyPhase::AwaitReturn) return {};
             if (tag == "GO") { snapshot.variant_active = false; snapshot.variant_state.clear(); }
-            if (official && tag == "GO" && (Integer(Attribute(message, "type")) & 0x810) == 0x810) return {};
+            if ((official || snapshot.native_service) && tag == "GO" &&
+                (Integer(Attribute(message, "type")) & 0x810) == 0x810) return {};
             if (match_games && !snapshot.recovering) {
                 if (tag == "GO") {
                     if (phase != LobbyPhase::Matching && phase != LobbyPhase::Cancelling &&
-                        !(official && phase == LobbyPhase::Lobby)) Fail(
+                        !((official || snapshot.native_service) && phase == LobbyPhase::Lobby)) Fail(
                         "GO outside an active match request");
-                    if (snapshot.origin_lobby && !official) {
-                        const auto type = Integer(Attribute(message, "reservation"));
-                        if (Attribute(message, "lobby") != snapshot.lobby || !snapshot.origin_lobby->Reserved(type))
-                            Fail("GO did not select a confirmed reservation");
-                    } else if (!official && Integer(Attribute(message, "type")) != snapshot.match_type) Fail(
-                        "GO rule differs from requested match");
                     snapshot.target_lobby.clear();
                     ++snapshot.lobby_revision;
                 } else if (tag == "UN" || tag == "TAIKYOKU" || tag == "SAIKAI") {
@@ -622,8 +475,9 @@ namespace tenhou {
                 LobbyPhase::Cancelling &&
                 snapshot.phase != LobbyPhase::MatchComplete && snapshot.phase != LobbyPhase::AwaitRecovery && snapshot.
                 phase != LobbyPhase::Game &&
-                !(official && snapshot.recovering && (snapshot.phase == LobbyPhase::AwaitLobby ||
-                                                      (snapshot.phase == LobbyPhase::AwaitHelo && tag == "GO"))))
+                !((official || snapshot.native_service) && snapshot.recovering &&
+                  (snapshot.phase == LobbyPhase::AwaitLobby ||
+                   (snapshot.phase == LobbyPhase::AwaitHelo && tag == "GO"))))
                 Fail("Game message before lobby confirmation");
             if (resume_connection && snapshot.recovering && tag != "GO" && tag != "UN" &&
                 tag != "TAIKYOKU" && tag != "SAIKAI" && tag != "REINIT" &&
@@ -635,38 +489,34 @@ namespace tenhou {
             const auto before = game_.state;
             auto game_message = message;
             if (snapshot.native_service) game_message.attributes.erase("window");
-            if (official && tag == "GO") {
+            if ((official || snapshot.native_service) && tag == "GO") {
                 if (snapshot.origin_lobby) snapshot.origin_lobby->Cancel();
-                if (snapshot.lobby.empty() && message.attributes.count("lobby")) {
+                snapshot.origin_pending.clear();
+                snapshot.origin_error.clear();
+                if (message.attributes.count("lobby")) {
                     if (const auto room = LobbyNumber(Attribute(message, "lobby")))
                         snapshot.lobby = *room;
+                    else if (snapshot.lobby.empty())
+                        snapshot.lobby = Attribute(message, "lobby");
                 }
-                snapshot.match_type = Integer(Attribute(message, "type"));
-                snapshot.exit_allowed = !message.attributes.count("gpid");
+                snapshot.match_type = message.attributes.count("reservation")
+                    ? Integer(Attribute(message, "reservation"))
+                    : Integer(Attribute(message, "type"));
+                snapshot.exit_allowed = !message.attributes.count("gpid") &&
+                    Attribute(message, "exit") != "0";
+                if (snapshot.native_service)
+                    snapshot.ranked = !message.attributes.count("ranked") ||
+                        Attribute(message, "ranked") == "1";
+                snapshot.exit_table = Attribute(message, "table");
+                snapshot.exit_pending = false;
                 rejoin_received_ = false;
                 official_start_ready_ = false;
+                if (message.attributes.count("gpid")) official_game_id = Attribute(message, "gpid");
+                for (const char *key: {"table", "exit", "ranked", "reservation"})
+                    game_message.attributes.erase(key);
             }
             if ((official || snapshot.native_service) && tag == "SAIKAI") {
                 resume_connection = snapshot.recovering = recovery_go_ = true;
-            }
-            if (snapshot.native_service && tag == "GO") {
-                official_start_ready_ = false;
-                if (snapshot.origin_lobby) {
-                    const auto type = Integer(Attribute(message, "reservation"));
-                    if (Attribute(message, "lobby") != snapshot.lobby ||
-                        (type & ~0xA0u) != Integer(Attribute(message, "type")) ||
-                        Attribute(message, "open_hands") == "1")
-                        Fail("GO rule differs from the lobby reservation");
-                    snapshot.origin_lobby->Cancel();
-                    snapshot.origin_pending.clear();
-                    snapshot.origin_error.clear();
-                    snapshot.match_type = type;
-                }
-                snapshot.exit_table = Attribute(message, "table");
-                snapshot.exit_allowed = Attribute(message, "exit") == "1";
-                snapshot.ranked = Attribute(message, "ranked") == "1";
-                snapshot.exit_pending = false;
-                for (const char *key: {"table", "exit", "ranked"}) game_message.attributes.erase(key);
             }
             game_.Receive(game_message);
             actions_.Receive(game_message, before, game_.state);
@@ -679,7 +529,8 @@ namespace tenhou {
                 snapshot.phase = LobbyPhase::Game;
                 resume_connection = false;
             }
-            if (match_games &&game_.state.complete && (official || tag == "PROF" || phase == LobbyPhase::MatchComplete))
+            if (match_games && game_.state.complete &&
+                (official || snapshot.native_service || tag == "PROF" || phase == LobbyPhase::MatchComplete))
             {
                 snapshot.phase = LobbyPhase::MatchComplete;
                 snapshot.last_settlement = game_.state.settlement;
@@ -702,7 +553,8 @@ namespace tenhou {
                     recovery_go_ = resume_connection || snapshot.recovering;
                     return interactive_games ? std::vector<std::string>{"<GOK />"} : std::vector<std::string>{};
                 }
-                if (tag == "TAIKYOKU" && !official_start_ready_ && !snapshot.recovering) {
+                if (tag == "TAIKYOKU" && !official_start_ready_ &&
+                    (!snapshot.recovering || !game_.state.initialized)) {
                     official_start_ready_ = true;
                     return {"<NEXTREADY />"};
                 }
@@ -718,15 +570,18 @@ namespace tenhou {
         if (tag == "GO" || tag == "TAIKYOKU" || tag == "INIT" || tag == "REINIT")
             Fail("Online game/rejoin is not supported in this stage");
         if (tag == "HELO") {
-            if (snapshot.phase != LobbyPhase::AwaitHelo && !(official && snapshot.phase == LobbyPhase::AwaitReturn))
+            if (snapshot.phase != LobbyPhase::AwaitHelo &&
+                !((official || snapshot.native_service) && snapshot.phase == LobbyPhase::AwaitReturn))
                 Fail("Unexpected repeated HELO");
             if (!Attribute(message, "closing").empty()) Fail("Server is closing");
+            if (Attribute(message, "uname") == "TENHOU-PLATFORM")
+                Fail("Self-hosted login requires origin HELO; CAPS fallback is disabled");
             snapshot.server = message.attributes;
             snapshot.server.erase("auth");
             snapshot.identity = DecodeNetworkText(Attribute(message, "uname"));
             if (snapshot.identity.size() > 1024) Fail("Server identity exceeds limit");
             snapshot.phase = LobbyPhase::AwaitLobby;
-            if (official) {
+            if (official || require_native || snapshot.native_service) {
                 // Receiving HELO means the server opened the lobby instead of resuming a saved gpid
                 // (live gpid replies directly with GO; confirmed in tenhou.exe.c:63830-63957).
                 const auto notice = Attribute(message, "nintei");
@@ -735,31 +590,16 @@ namespace tenhou {
                 official_game_id.clear();
                 FinishOfficialRecovery();
                 official_profile_dirty_ = true;
+                snapshot.native_service = require_native && !official;
                 std::vector<std::string> replies;
                 if (message.attributes.count("auth"))
                     replies.push_back("<AUTH val=\"" + AuthenticationResponse(Attribute(message, "auth")) + "\"/>");
                 replies.push_back(RequestOfficialProfile(static_cast<int>(preferred_monthly_profile)));
-                return replies;
-            }
-            if (Attribute(message, "uname") == "TENHOU-PLATFORM" && Attribute(message, "version") == "1") {
-                if (origin_lobby && ("," + Attribute(message, "caps") + ",").find(",origin-lobby,") == std::string::npos)
-                    Fail("自建服务器未开放重建大厅协议");
-                snapshot.native_service = true;
-                std::string credentials;
-                if (!native_password.empty() || native_register)
-                    credentials = " password=\"" + Escape(native_password) + "\" nickname=\"" + Escape(native_nickname)
-                                  + "\" register=\"" + (native_register ? "1" : "0") + "\"";
                 native_password.clear();
                 native_nickname.clear();
                 native_register = false;
-                return {
-                    "<CAPS version=\"1\" token=\"" + Escape(native_token) + "\" sx=\"" + native_gender +
-                    "\" presentation=\"" + (presentation ? "1" : "0") + "\"" +
-                    (origin_lobby ? " lobby=\"origin\"" : "") +
-                    (origin_lobby && resume_connection ? " resume=\"1\"" : "") + credentials + " />"
-                };
+                return replies;
             }
-            if (require_native) Fail("The configured endpoint is not a Tenhou platform service");
             if (message.attributes.count("auth")) return {
                 "<AUTH val=\"" + AuthenticationResponse(Attribute(message, "auth")) + "\"/>"
             };
@@ -825,7 +665,7 @@ namespace tenhou {
     }
 
     std::vector<std::string> LobbySession::ExitGame(const int choice) {
-        if (official) {
+        if (official || snapshot.native_service) {
             if (choice >= 0 || !snapshot.exit_allowed || snapshot.recovering || snapshot.phase != LobbyPhase::Game ||
                 official_identity_.empty())
                 return {};
@@ -839,41 +679,15 @@ namespace tenhou {
                 "<HELO name=\"" + Escape(official_identity_) + "\" sx=\"" + official_gender_ + "\" tid=\"w0\" />"
             };
         }
-        if (!snapshot.native_service || !snapshot.exit_allowed || snapshot.exit_table.empty() || snapshot.recovering ||
-            snapshot.phase != LobbyPhase::Game)
-            return {};
-        if (choice < 0) {
-            if (snapshot.exit_pending || snapshot.exit_voting) return {};
-            snapshot.exit_pending = true;
-            return {"<EXIT table=\"" + Escape(snapshot.exit_table) + "\" />"};
-        }
-        if (choice > 1 || !snapshot.exit_voting || snapshot.exit_choice >= 0 || snapshot.exit_ballot_pending) return {};
-        snapshot.exit_ballot_pending = true;
-        return {
-            "<EXITVOTE table=\"" + Escape(snapshot.exit_table) + "\" id=\"" + std::to_string(snapshot.exit_vote_id) +
-            "\" yes=\"" + std::to_string(choice) + "\" />"
-        };
+        return {};
     }
 
     std::vector<std::string> LobbySession::ConfigureRoom(const std::uint64_t revision,
                                                          const std::map<std::string, std::string> &settings) const
     {
-        if (!match_games || !interactive_games || observe_games || snapshot.phase != LobbyPhase::Lobby || revision !=
-            snapshot.lobby_revision)
-            Fail("Room configuration requires the current local lobby");
-        if (snapshot.room_settings.empty()) Fail("Server does not advertise configurable rooms");
-        std::string command = "<SETROOM";
-        for (const auto &item: settings) {
-            if (item.first == "room") continue;
-            if (item.first.empty() || !std::all_of(item.first.begin(), item.first.end(),
-                                                   [](const char c) { return (c >= 'a' && c <= 'z') || c == '_'; }) ||
-                item.second.size() > 32 || !std::all_of(item.second.begin(), item.second.end(), [](const char c) {
-                    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+';
-                }))
-                Fail("Invalid room setting encoding");
-            command += " " + item.first + "=\"" + item.second + "\"";
-        }
-        return {command + " />"};
+        (void) revision;
+        (void) settings;
+        Fail("Self-hosted ranked lobby does not accept room settings");
     }
 
 } // namespace tenhou

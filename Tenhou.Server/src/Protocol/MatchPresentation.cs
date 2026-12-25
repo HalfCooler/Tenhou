@@ -109,6 +109,25 @@ public sealed class RiichiPresentation : IMatchPresentation
     }
 }
 
+// Restore projection stays on the presentation side so REINIT and pending tails
+// remain seat-relative and never leak another player's concealed tiles.
+internal static class RiichiRestoreProjection
+{
+    public static List<MatchEvent> Tails(RiichiMatch match, int viewer)
+    {
+        List<MatchEvent> tails = [];
+        if (match.HandEnded || match.IsComplete) return tails;
+        MatchEvent? last = Wire.CurrentRoundEvents(match).LastOrDefault();
+        if (last?.Payload is TileDrawnEvent drawn && drawn.Seat == viewer) tails.Add(last);
+        else if (last?.Payload is TileDiscardedEvent discarded && discarded.Seat != viewer
+            && match.GetActions(viewer).Count > 0) tails.Add(last);
+        else if (last?.Payload is RiichiDeclaredEvent declared && declared.Seat == viewer) tails.Add(last);
+        else if (last?.Payload is MeldResolvedEvent && match.GetActions(viewer).Count > 0) tails.Add(last);
+        else if (Wire.RestoreTail(match, viewer) is MatchEvent fallback) tails.Add(fallback);
+        return tails;
+    }
+}
+
 public sealed class PresentationRegistry
 {
     private readonly Dictionary<string, Func<IReadOnlyDictionary<string, string>, IMatchPresentation>> factories = [];
