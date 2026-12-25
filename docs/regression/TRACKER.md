@@ -1,6 +1,6 @@
 # 实施台账
 
-由集成人单写。初始状态全为 TODO，任务卡已编写不代表实现已完成。启动时填执行者和基线，完成后填结果版本及报告相对链接。跨轮保留上次记录。不可仅凭提交消息置 DONE。
+由集成人单写。当前暂停，详见 [交接记录](HANDOFF.md)。任务卡已编写不代表实现已完成。启动时填执行者和基线，完成后填结果版本及报告相对链接。跨轮保留上次记录。不可仅凭提交消息置 DONE。
 
 | ID | 组 | 任务 | 前置 | 角色 | 状态 | 执行者与版本 | 证据或阻塞 |
 |---|---|---|---|---|---|---|---|
@@ -19,9 +19,9 @@
 | A03 | P3 | 恢复原桌与未决动作 | A02 | 恢复 | DONE | swarm-A03 返工 @ c42024e + A02；集成人复测 2026-12-24 | [A03.md](evidence/A03.md)。集成人重编 `.local-tests/a03-rework-integrator` 后隔离 K2=0，K3=11/11 + 资源检查。K2 实际打出：终局提交后 gpid 回大厅、出牌前后、REACH 与 D 之间、鸣牌、拔北、抢杠。恢复后核对点棒/牌河/立直/副露/宝牌/本场/供托/手番。Web 官方恢复帧序仍 UNKNOWN，W01 后复测。K4 native 整局仍挂 L01/I01 |
 | Q01 | P4 | 实现独立 FIFO 调度器 | B01 B02 | 匹配 | DONE | swarm-Q01 @ c42024e + B01/B02；集成人复测 2026-12-24 | [Q01.md](evidence/Q01.md)。集成人复跑独立入口 ALL，15 项 PASS。已登记 Program.cs；隔离 K2 含存储 7 项与 FIFO 15 项，退出码 0。F13/F14 与 MatchmakeOrigin 接线留给 Q02/I01 |
 | Q02 | P4 | 接管 MatchmakeOrigin 与容量释放 | Q01 A03 | 匹配 | DONE | swarm-Q02 @ c42024e + Q01/A03；集成人复测 2026-12-24 | [Q02.md](evidence/Q02.md)。集成人重编 `.local-tests/q02-integrator` 后隔离 K2=0。无 Tick 驱动实际打出 PASS F01–F12、F15、F16；F16 四种子各 1000 事件。`TickOrigin` 不再定时凑桌。成桌仍走 D03 `CommitTable`，提交失败不发 GO。F13/F14 留给 I01。旧房间匹配留给 Q03 |
-| Q03 | P4 | 只开放 L0000 | Q02 | 大厅 | ACTIVE | swarm-Q03 @ c42024e + Q02；集成人复测 2026-12-25 | [Q03.md](evidence/Q03.md)。集成人重编 `.local-tests/q03-integrator` 后隔离 K2=0：原版无 rid 的 `JOIN t=0,1/0,17`、F14、错误桌型/资格/取消重排/返厅再预约、旧房间与练习队列拒绝均通过。OriginLobbyChecks 未删。联调未过：K4 `--service native_1_0` 被拒「请输入 19 位登录 ID 或 NoName」；实况 GO 为 `lobby="L0000"`，原版样本是 `lobby="0"`。Q03 未 DONE，已退回返工 |
-| L01 | P4 | Windows 原版大厅与返厅 | A03 | Windows | REVIEW | swarm-L01 @ c42024e + A03；集成人复测 2026-12-25 | [L01.md](evidence/L01.md)。K3 此前 12/12。Q03 后隔离 K4=1：`OriginLobbyChecks` 仍用 `native_*` 非 19 位账号启动 `--service`，探针未进入原版预约。L01 未 DONE |
-| W01 | P4 | 移除 Desktop 好友房和握手模拟 | B03 A03 | Web | REVIEW | swarm-W01 @ c42024e + B03/A03；集成人复测 2026-12-25 | [W01.md](evidence/W01.md)。隔离 `w01-check` 再跑退出码 0。合格 ID 已能发出 `JOIN t=0,81` 并收到 GO，不再报 `Invalid field: rid`。`lobby-test.cjs` 退出码 1：GO `lobby="L0000"`，驱动按原版要求 `lobby="0"`。1141 已进入 Round 1，但预约至返厅未完成。W01 未 DONE |
+| Q03 | P4 | 只开放 L0000 | Q02 | 大厅 | BLOCKED | 暂停于 86854e0 | [Q03](evidence/Q03.md) · [复查入口](HANDOFF.md) 返工已改用签发 ID 与 OriginWireLobby。K2 日志通过，K4 上轮用户报告 exit=1，末轮 14 席交接后在原生返厅测试期间人工中止。待复现，不能判定根因。 |
+| L01 | P4 | Windows 原版大厅与返厅 | A03 | Windows | REVIEW | 暂停于 86854e0 | [L01](evidence/L01.md) · [复查入口](HANDOFF.md) 旧 native_* 登录障碍已越过。四种桌型开桌交接通过，原生完整返厅与二次预约确认仍未验收。 |
+| W01 | P4 | 移除 Desktop 好友房和握手模拟 | B03 A03 | Web | REVIEW | 暂停于 86854e0 | [W01](evidence/W01.md) · [复查入口](HANDOFF.md) 旧 GO lobby 差异已有源码修正，尚无修正后 Web 预约至返厅通过证据。 |
 | I01 | P4 | 原子切换并删除旧平台协议 | Q03 L01 W01 | 集成 | TODO | — | — |
 | V01 | P5 | 冻结变体字段契约 | B01 C04 | 变体 | DONE | swarm-V01 @ c42024e + B01/C04；集成人审查 2026-12-24 | [variants.md](evidence/variants.md)、[V01.md](evidence/V01.md)、fixtures/variant-*.md。集成人复跑 `tenhou_variant_check` 退出码 0，并复跑 `.local-tests/v01-dump`：原版 D/N 往返与花牌/越界拒绝全部通过。ui-fixtures 与四川开局、血战退场、荒牌、终局及国标开局/终局样例相符。普通动作目标路径不依赖全量 VSTATE；CURRENT 仍走 VGO/VSTATE/VACT。扩展标签用名保持 HYPOTHESIS。官方变体协议与花牌编号 UNKNOWN。集成人确认本契约为 V02/V03 共同输入 |
 | V02 | P5 | 服务端逐动作投影和解码 | V01 I01 | 变体服务 | TODO | — | — |
@@ -31,6 +31,8 @@
 | E02 | P6 | 交付与回滚演练 | E01 | 集成 | TODO | — | — |
 
 ## 决策变更
+
+- 2026-12-25 10:02 / 用户要求停止蜂群。Q03 从 ACTIVE 改为 BLOCKED。16 DONE、2 REVIEW、1 BLOCKED、6 TODO。DONE 沿用历史记录，未独立复验。下一轮优先审查快照，暂停自动调度。
 
 新增记录使用 日期 / 任务 / 原行为 / 新行为 / 依据 / 受影响测试 / 审核者。不得覆盖历史条目。
 

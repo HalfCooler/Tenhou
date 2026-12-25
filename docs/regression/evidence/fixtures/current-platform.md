@@ -45,14 +45,14 @@ S→C  <RESERVATIONS lobby="L0000" epoch="1" types="81" rid="1" code="" />
 
 ## 开局与恢复
 
-`Platform.Tables.Identity` 对标准立直先发 `GO`，并附加 `table`/`ranked`/`exit`，origin 桌再加 `lobby`/`reservation`。  
+`Platform.Tables.Identity` 对标准立直先发 `GO`，并附加 `table`/`ranked`/`exit`，origin 桌再加 `lobby`/`reservation`。<br>
 恢复：`RESUME` 或 CAPS `resume=1`，然后 `GO` → `UN` → `SAIKAI` → `REINIT`（`Restore` L255–301）。不使用官方 gpid。
 
 终局后客户端 `BYE`，仅当对局已完成；origin 模式再发大厅快照（`Platform.Commands` L101–108）。
 
 ## Web 桥
 
-`ResourceHost.MapDesktop` 把 1141 游戏套接字换成 `DesktopLan`。  
+`ResourceHost.MapDesktop` 把 1141 游戏套接字换成 `DesktopLan`。<br>
 `lan.js`：
 
 - 任意 `<…` 原文改成 `{"tag":"Z"}`，因此 1141 的 `<PXR …/>` 与 `<BYE/>` 到不了对应处理器

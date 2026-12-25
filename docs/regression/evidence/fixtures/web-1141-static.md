@@ -1,6 +1,6 @@
 # Desktop 4K 1141 静态出站夹具
 
-来源：`Facts/Desktop4K/Origin/1141.js`，SHA-256 `a2997e3553a101ec4b6648f62cf2a56b5d5dcb8a6fa7656d341c886176daebe1`。  
+来源：`Facts/Desktop4K/Origin/1141.js`，SHA-256 `a2997e3553a101ec4b6648f62cf2a56b5d5dcb8a6fa7656d341c886176daebe1`。<br>
 这些是原版客户端会发出的形态，不是官方服务端抓包。官方 Web 入站帧序 UNKNOWN。禁止把 Windows 抓包顺序填进本夹具当黄金样本。
 
 仓库内无 Desktop 4K 官方对局抓包。`DESKTOP4K.md` 写明局域网恢复映射不推断官方帧序。
@@ -68,7 +68,7 @@ REJOIN（L313）：收到后回 `{"tag":"JOIN","t":"<原 t>"}`。
 
 ## 开局与局间
 
-GO（L313–314）：保存 `gpid`，发送 `{"tag":"GOK"}`。  
+GO（L313–314）：保存 `gpid`，发送 `{"tag":"GOK"}`。<br>
 TAIKYOKU 弹窗确认（L90）：`{"tag":"NEXTREADY"}`。
 
 ## 打牌（L157、L293–300）
@@ -81,7 +81,7 @@ TAIKYOKU 弹窗确认（L90）：`{"tag":"NEXTREADY"}`。
 {"tag":"N","type":10}
 ```
 
-对局中入站大写 `D` 被丢弃（L93），因为本地已动画。  
+对局中入站大写 `D` 被丢弃（L93），因为本地已动画。<br>
 立直先发无 `hai` 的 `REACH`，与 Windows 抓包 `<REACH hai="…"/>` 不同。官方 Web 是否接受无 hai：UNKNOWN。
 
 ## 注册与资料外入口
@@ -93,7 +93,7 @@ https://b.mjv.jp/regid?q=1&uname=<encoded>
 https://b.mjv.jp/regid?uname=<encoded>
 ```
 
-成功时期望 `res=1012` 且返回 `id`。  
+成功时期望 `res=1012` 且返回 `id`。<br>
 大会报名（L250）：`https://b.mjv.jp/csreg?lobby=…&uname=…`。
 
 ID 输入：`/^ID[0-9A-F]{8}\-[0-9a-zA-Z]{8}$/`，拒绝 `ID00000000` 占位（L203）。
