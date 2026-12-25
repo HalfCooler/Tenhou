@@ -57,16 +57,48 @@ async function verifyFriendRoomMatch(players, play, { count, length }) {
   assertNoPageErrors(players);
 }
 
-async function verifyOriginMatch(players, play, { count }) {
+async function verifyOriginMatch(players, play, options) {
+  const { count } = options;
   if (play.timedOut) throw new Error('match timed out before all tables finished');
   assert.deepEqual(play.errors, []);
-  assertFinishedTables(players);
   assert.equal(new Set(players.map((player) => player.seats)).size, count);
   for (const player of players) {
-    const overlay = await player.page.locator('#lan-room').isVisible().catch(() => false);
-    assert.equal(overlay, false, 'origin match returned to friend-room overlay');
+    assert.ok(player.sawGo && player.ended && player.result?.length === count, 'missing final result');
+    await player.page.locator('button[name=c8]:visible').waitFor();
+    player.sent = [];
+    player.received = [];
+    player.sawGo = false;
+  }
+  const expectLobby = async (player, reload) => {
+    const page = player.page;
+    if (reload) {
+      await page.reload();
+      await page.locator('button[name=c6]:visible').click();
+    } else {
+      page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) player.errors.push('unexpected navigation on return');
+      });
+      await page.locator('button[name=c8]:visible').click();
+    }
+    await page.locator(count === 3 ? '#join3' : '#join4').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#lan-room').count(), 0);
+    for (const tag of ['HELO', 'LN']) assert.ok(player.received.some((m) => m.tag === tag), 'return missing ' + tag);
+  };
+  const confirmOthers = () => Promise.all(players.slice(1).map((p) => expectLobby(p, false)));
+  await expectLobby(players[0], options.reconnectFirst);
+  await require('./driver-login.cjs').reserveOriginLobbies(players, options, true, async (player) => {
+    if (player.index === 0) await confirmOthers();
+  });
+  for (const player of players) {
+    const deadline = Date.now() + 15000;
+    while (!player.received.some((m) => m.tag === 'INIT')) {
+      assertNoPageErrors(players);
+      assert.ok(Date.now() < deadline, 'second table missing INIT for seat ' + player.index);
+      await player.page.waitForTimeout(100);
+    }
   }
   assertNoPageErrors(players);
+  console.log('PASS', options.reconnectFirst ? 'first seat reconnected' : 'return without reload', 'second JOIN, GO and INIT');
 }
 
 module.exports = {

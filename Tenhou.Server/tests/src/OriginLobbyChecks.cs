@@ -55,7 +55,7 @@ internal static partial class Program
                 foreach (int type in new[] { 1, 9, 17, 25 })
                     nativeIds[type] = Enumerable.Range(0, (type & 16) == 0 ? 4 : 3)
                         .Select(seat => boot.IssueLocalId("Q03N" + type + "S" + seat, "M")).ToArray();
-                helperIds = Enumerable.Range(0, 3).Select(seat => boot.IssueLocalId("Q03H" + seat, "M")).ToArray();
+                helperIds = Enumerable.Range(0, 6).Select(seat => boot.IssueLocalId("Q03H" + seat, "M")).ToArray();
             }
             boot.Save();
         }
@@ -165,8 +165,12 @@ internal static partial class Program
                     await Task.WhenAll(Enumerable.Range(0, nativeIds[type].Length)
                         .Select(seat => RunOriginClient(nativeClient, port, "--service", nativeIds[type][seat], type.ToString())));
             }
-            await FinishContest(port, directory, ending.Table, ending.Action, completedIds, nativeClient is null);
-            if (nativeClient is not null) await PlayNativeReturn(port, nativeClient, completedIds[0], helperIds);
+            await FinishContest(port, directory, ending.Table, ending.Action, completedIds);
+            if (nativeClient is not null)
+            {
+                platform.TestForcedWall = A03RecoveryChecks.YakumanRonWall();
+                await PlayNativeReturn(port, nativeClient, completedIds[0], helperIds);
+            }
         }
         finally
         {
@@ -187,45 +191,95 @@ internal static partial class Program
         Directory.CreateDirectory(directory);
         TcpListener reserve = new(IPAddress.Loopback, 0); reserve.Start();
         int port = ((IPEndPoint)reserve.LocalEndpoint).Port; reserve.Stop();
-        ServerSettings settings = new() { Port = port, DataDirectory = directory, MatchWaitMs = 0, BotDelayMs = 0 };
+        TcpListener webReserve = new(IPAddress.Loopback, 0); webReserve.Start();
+        int webPort = ((IPEndPoint)webReserve.LocalEndpoint).Port; webReserve.Stop();
+        ServerSettings settings = new()
+        {
+            Port = port, DataDirectory = directory, MatchWaitMs = 0, BotDelayMs = 0,
+            WebUrl = "http://127.0.0.1:" + webPort, HttpEnabled = true, WebSocketEnabled = true, TcpEnabled = true
+        };
         var registry = Registries();
         using SqliteStore store = RuntimeStore.Open(directory);
         using CancellationTokenSource stop = new();
         Platform platform = new(settings, store, registry.Rules, registry.Presentations);
         string[] ids = Enumerable.Range(0, 8).Select(i => platform.IssueLocalId("Q03F14" + i, "M")).ToArray();
-        Task host = new TcpHost(settings, platform).RunAsync(stop.Token);
+        List<(string Player, string Rid)> accepted = [];
+        platform.TestObserveSend = (token, xml) =>
+        {
+            var frame = Wire.Parse(xml);
+            if (frame.Tag == "RESERVATIONS" && frame.Get("rid").Length > 0)
+                accepted.Add((token, frame.Get("rid")));
+        };
+        TcpHost tcp = new(settings, platform);
+        Task host = tcp.RunAsync(stop.Token);
+        Task web = Web.ResourceHost.RunAsync(tcp, settings.WebUrl!, true, true, stop.Token);
+        using BrowserClient browser = new(webPort);
         OriginClientLite[] clients = new OriginClientLite[8];
         try
         {
             for (int i = 0; i < 8; ++i)
             {
+                if (i == 3) continue;
                 clients[i] = new OriginClientLite();
                 await clients[i].Connect(port);
                 await clients[i].Login(ids[i]);
             }
+            await browser.Connect();
+            await browser.Send("HELO", ("name", ids[3]), ("sx", "M"));
+            await browser.Until("HELO");
+            await browser.SendXml("<PXR V=\"9\"/>");
+            await browser.Until("RANKING");
+
+            // The host serializes input. Capture reservation replies before Web filtering,
+            // and fence each transport with a heartbeat before inspecting queue order.
+            async Task Race(string left, string right)
+            {
+                await Task.WhenAll(clients[0].Send(left), browser.SendXml(right));
+                await Task.WhenAll(clients[0].Send("<Z/>"), browser.SendXml("<Z/>"));
+                await Task.WhenAll(clients[0].Until("Z"), browser.Until("Z"));
+                List<string> expected = [];
+                foreach (var (player, rid) in accepted)
+                {
+                    if (rid is "3" or "4") expected.Remove(player);
+                    else if (!expected.Contains(player)) expected.Add(player);
+                }
+                Check(platform.TestOriginQueue(1).SequenceEqual(expected), "F13 mixed FIFO differs from receipt order");
+            }
+            await Race("<JOIN t=\"0,1\" rid=\"1\"/>", "<JOIN t=\"0,1\" rid=\"2\"/>");
+            Check(accepted.Count == 2 && platform.TestOriginQueue(1).Count == 2, "F13 missing mixed JOIN");
+            await Race("<JOIN t=\"0,1\" rid=\"1\"/>", "<JOIN t=\"0,1\" rid=\"2\"/>");
+            await Race("<JOIN rid=\"3\"/>", "<JOIN rid=\"4\"/>");
+            Check(accepted.Count == 6 && platform.TestOriginQueue(1).Count == 0, "F13 missing mixed cancellation");
+            Console.WriteLine("PASS F13 mixed TCP/WS JOIN, duplicate and cancel in receipt order");
+
             await clients[0].Send("<JOIN t=\"0,1\" />");
             await clients[1].Send("<JOIN t=\"0,1\" />");
             await clients[2].Send("<JOIN t=\"0,1\" />");
-            await clients[3].Send("<JOIN t=\"0,1\" />");
+            await browser.SendXml("<JOIN t=\"0,1\" />");
             await clients[4].Send("<JOIN t=\"0,17\" />");
             await clients[5].Send("<JOIN t=\"0,17\" />");
             await clients[6].Send("<JOIN t=\"0,17\" />");
-            WireMessage[] four = await Task.WhenAll(clients.Take(4).Select(c => c.Until("GO")));
+            WireMessage[] four = await Task.WhenAll(clients.Take(3).Select(c => c.Until("GO")).Append(browser.Until("GO")));
             WireMessage[] three = await Task.WhenAll(clients.Skip(4).Take(3).Select(c => c.Until("GO")));
             Check(four.Select(g => g.Get("table")).Distinct().Count() == 1 && four.All(g => g.Get("type") == "1" && g.Get("lobby") == "0"),
                 "F14 four-player table mismatch");
             Check(three.Select(g => g.Get("table")).Distinct().Count() == 1 && three.All(g => g.Get("type") == "17" && g.Get("lobby") == "0"),
                 "F14 three-player table mismatch");
             Check(four[0].Get("table") != three[0].Get("table"), "F14 mixed table types");
+            await clients[7].Send("<Z/>");
+            await clients[7].Until("Z");
             Check(clients[7].Seen.All(m => m.Tag != "GO"), "F14 spectator was seated");
+            var counts = clients[7].Seen.Last(m => m.Tag == "LN");
+            Check(counts.Get("n").Split(',')[0] == "8" && counts.Get("g").Split(',').Sum(int.Parse) == 2,
+                "F14 spectator missed table or player counts");
             Check(store.ListTables().Count(t => !t.Settled) == 2, "F14 table count");
-            Console.WriteLine("PASS F14 origin JOIN.t eight players, two tables, spectator remains");
+            Console.WriteLine("PASS F14 TCP/WS origin JOIN.t eight players, two tables, spectator remains");
         }
         finally
         {
             foreach (OriginClientLite? client in clients) client?.Dispose();
             await stop.CancelAsync();
-            try { await host; } catch (Exception) { }
+            try { await Task.WhenAll(host, web); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
     }
 
@@ -235,12 +289,10 @@ internal static partial class Program
         private readonly Queue<WireMessage> pending = [];
         private readonly List<byte> partial = [];
         public List<WireMessage> Seen { get; } = [];
-        private string loginId = "";
         public async Task Connect(int port) => await tcp.ConnectAsync(IPAddress.Loopback, port);
         public async Task Send(string text) => await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(text + '\0'));
         public async Task Login(string id)
         {
-            loginId = id;
             await Send("<Z />");
             await Send(Wire.Encode("HELO", ("name", id), ("sx", "M"), ("tid", "w0")));
             WireMessage hello = await Until("HELO");
@@ -251,7 +303,6 @@ internal static partial class Program
         }
         public async Task LoginSeated(string id)
         {
-            loginId = id;
             await Send("<Z />");
             await Send(Wire.Encode("HELO", ("name", id), ("sx", "M"), ("tid", "w0")));
             WireMessage first = await UntilAny("HELO", "GO");
@@ -274,91 +325,16 @@ internal static partial class Program
             {
                 if (pending.TryDequeue(out WireMessage? item))
                 {
-                    Seen.Add(item); if (tags.Contains(item.Tag)) return item; continue;
+                    Seen.Add(item);
+                    if (item.Tag == "ERR" && !tags.Contains("ERR")) throw new Exception("Origin ERR " + item.Get("text"));
+                    if (tags.Contains(item.Tag)) return item;
+                    continue;
                 }
                 byte[] buffer = new byte[8192]; int count = await tcp.GetStream().ReadAsync(buffer, timeout.Token);
                 Check(count > 0, "Connection closed while awaiting " + string.Join('/', tags));
                 for (int i = 0; i < count; ++i)
                     if (buffer[i] == 0) { pending.Enqueue(Wire.Parse(Encoding.UTF8.GetString(partial.ToArray()))); partial.Clear(); }
                     else partial.Add(buffer[i]);
-            }
-        }
-        public async Task PlayRanked(CancellationToken stop)
-        {
-            List<int> hand = [];
-            int drawn = -1;
-            bool awaitingDiscard = false;
-            DateTime discardAt = DateTime.MinValue;
-            byte[] buffer = new byte[8192];
-            while (!stop.IsCancellationRequested)
-            {
-                if (awaitingDiscard && DateTime.UtcNow - discardAt > TimeSpan.FromSeconds(2))
-                    awaitingDiscard = false;
-                WireMessage? message = null;
-                if (pending.TryDequeue(out WireMessage? queued)) message = queued;
-                else if (tcp.Available == 0)
-                {
-                    await Task.Delay(10, stop);
-                    continue;
-                }
-                else
-                {
-                    int count = await tcp.GetStream().ReadAsync(buffer, stop);
-                    if (count <= 0) return;
-                    for (int i = 0; i < count; ++i)
-                        if (buffer[i] == 0) { pending.Enqueue(Wire.Parse(Encoding.UTF8.GetString(partial.ToArray()))); partial.Clear(); }
-                        else partial.Add(buffer[i]);
-                    continue;
-                }
-                Seen.Add(message);
-                if (message.Tag is "ERR") throw new Exception("helper ERR " + message.Get("text"));
-                if (message.Tag is "GO") await Send("<GOK />");
-                else if (message.Tag is "TAIKYOKU") await Send("<NEXTREADY />");
-                else if (message.Tag is "INIT" or "REINIT")
-                {
-                    hand = message.Get("hai").Split(',', StringSplitOptions.RemoveEmptyEntries)
-                        .Select(v => int.Parse(v, CultureInfo.InvariantCulture)).ToList();
-                    drawn = hand.Count == 14 ? hand[^1] : -1;
-                    awaitingDiscard = false;
-                }
-                else if (message.Tag.Length > 1 && message.Tag[0] == 'T' && char.IsAsciiDigit(message.Tag[1]))
-                {
-                    drawn = int.Parse(message.Tag[1..], CultureInfo.InvariantCulture);
-                    hand.Add(drawn);
-                    int hint = message.Attributes.ContainsKey("t") ? int.Parse(message.Get("t"), CultureInfo.InvariantCulture) : 0;
-                    if ((hint & 16) != 0) { await Send("<N type=\"7\" />"); awaitingDiscard = true; }
-                }
-                else if (message.Tag.Length > 1 && "DEFGdefg".Contains(message.Tag[0]) && char.IsAsciiDigit(message.Tag[1]))
-                {
-                    int tile = int.Parse(message.Tag[1..], CultureInfo.InvariantCulture);
-                    if (hand.Remove(tile)) awaitingDiscard = false;
-                    drawn = -1;
-                    if (message.Attributes.ContainsKey("t"))
-                    {
-                        await Send("<N />");
-                    }
-                }
-                else if (message.Tag is "N")
-                {
-                    awaitingDiscard = false;
-                }
-                else if (message.Tag is "AGARI" or "RYUUKYOKU")
-                {
-                    if (!message.Attributes.ContainsKey("owari")) await Send("<NEXTREADY />");
-                    else return;
-                }
-                else if (message.Tag is "PROF")
-                {
-                    await Send(Wire.Encode("HELO", ("name", loginId), ("sx", "M"), ("tid", "w0")));
-                    return;
-                }
-                if (!awaitingDiscard && hand.Count == 14)
-                {
-                    int tile = drawn >= 0 && hand.Contains(drawn) ? drawn : hand[^1];
-                    await Send(Wire.Encode("D", ("p", tile)));
-                    awaitingDiscard = true;
-                    discardAt = DateTime.UtcNow;
-                }
             }
         }
         public void Dispose() => tcp.Dispose();
@@ -441,7 +417,7 @@ internal static partial class Program
         return (table.Id, final);
     }
 
-    private static async Task FinishContest(int port, string directory, string table, MatchCommand final, string[] loginIds, bool returnHere)
+    private static async Task FinishContest(int port, string directory, string table, MatchCommand final, string[] loginIds)
     {
         OriginClientLite[] seats = [new(), new(), new()];
         try
@@ -474,19 +450,16 @@ internal static partial class Program
             Check((await seats[0].Until("REPLAYEND")).Get("table") == table, "Contest replay transfer did not complete");
             string replay = File.ReadAllText(Path.Combine(directory, "games", table + ".xml"));
             Check(replay.Contains("owari=", StringComparison.Ordinal), "Contest archive omitted the final result");
-            if (returnHere)
-            {
-                await seats[0].Send("<BYE/>");
-                Check((await seats[0].Until("CHAT")).Get("lobby") == "L0000", "Completed match failed to return to L0000");
-                await seats[0].Send("<JOIN t=\"0,17\" rid=\"21\" />");
-                WireMessage reserved;
-                do { reserved = await seats[0].Until("RESERVATIONS"); } while (reserved.Get("rid") != "21");
-                Check(reserved.Get("types") == "17", "Return to lobby could not reserve again");
-                await seats[0].Send("<JOIN rid=\"22\" />");
-                WireMessage cancelled;
-                do { cancelled = await seats[0].Until("RESERVATIONS"); } while (cancelled.Get("rid") != "22");
-                Check(cancelled.Get("types") == "", "Cancel after return failed");
-            }
+            await seats[0].Send("<BYE/>");
+            Check((await seats[0].Until("CHAT")).Get("lobby") == "L0000", "Completed match failed to return to L0000");
+            await seats[0].Send("<JOIN t=\"0,17\" rid=\"21\" />");
+            WireMessage reserved;
+            do { reserved = await seats[0].Until("RESERVATIONS"); } while (reserved.Get("rid") != "21");
+            Check(reserved.Get("types") == "17", "Return to lobby could not reserve again");
+            await seats[0].Send("<JOIN rid=\"22\" />");
+            WireMessage cancelled;
+            do { cancelled = await seats[0].Until("RESERVATIONS"); } while (cancelled.Get("rid") != "22");
+            Check(cancelled.Get("types") == "", "Cancel after return failed");
             Console.WriteLine("PASS resumed L0000 final action, settlement, return and re-reserve");
         }
         finally { foreach (OriginClientLite seat in seats) seat.Dispose(); }
@@ -494,35 +467,51 @@ internal static partial class Program
 
     private static async Task PlayNativeReturn(int port, string nativeClient, string returnId, string[] helperIds)
     {
-        OriginClientLite[] helpers = helperIds.Select(_ => new OriginClientLite()).ToArray();
-        using CancellationTokenSource stop = new();
+        // Fixed dealer draw 1 completes seat one's thirteen orphans. Keep the other
+        // result screens open while the Windows client reconnects and plays a new table.
+        OriginClientLite[] helpers = [new(), new(), new()];
         try
         {
             for (int i = 0; i < helpers.Length; ++i)
             {
                 await helpers[i].Connect(port);
                 await helpers[i].Login(helperIds[i]);
-                await helpers[i].Send("<JOIN t=\"0,1\" />");
+                await helpers[i].Send(Wire.Encode("JOIN", ("t", "0,1"), ("rid", 31)));
+                WireMessage ack;
+                do { ack = await helpers[i].Until("RESERVATIONS"); } while (ack.Get("rid") != "31");
+                Check(ack.Get("types") == "1", "Helper reservation failed");
             }
-            Task play = Task.WhenAll(helpers.Select(async helper =>
+
+            async Task FinishFirstTable()
             {
-                try { await helper.PlayRanked(stop.Token); }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-                catch (Exception error) { Console.Error.WriteLine("helper-play " + error.Message + " seen=" + string.Join(',', helper.Seen.TakeLast(12).Select(m => m.Tag))); throw; }
-            }));
-            Task native = RunOriginClient(nativeClient, port, 600, "--service-return", returnId);
-            Task first = await Task.WhenAny(native, play);
-            if (first == play) await play;
-            await native;
-            await stop.CancelAsync();
-            try { await play; } catch (OperationCanceledException) { }
-            Console.WriteLine("PASS native completed-table return fixture");
+                foreach (var seat in helpers)
+                {
+                    await seat.Until("GO");
+                    await seat.Send("<GOK />");
+                }
+                foreach (var seat in helpers)
+                {
+                    await seat.Until("TAIKYOKU");
+                    await seat.Send("<NEXTREADY />");
+                }
+                foreach (var seat in helpers) await seat.Until("INIT");
+                await helpers[0].Until("T1");
+                await helpers[0].Send(Wire.Encode("D", ("p", 1)));
+                await helpers[1].UntilAny("G1", "g1");
+                await helpers[1].Send(Wire.Encode("N", ("type", 6)));
+                foreach (var seat in helpers)
+                {
+                    WireMessage win = await seat.Until("AGARI");
+                    Check(win.Attributes.ContainsKey("owari"), "Expected yakuman to end the first table");
+                    await seat.Until("PROF");
+                }
+                await Task.WhenAll(helperIds.Skip(3).Select(id => RunOriginClient(nativeClient, port, "--service", id, "1")));
+            }
+
+            await Task.WhenAll(FinishFirstTable(), RunOriginClient(nativeClient, port, "--service-return", returnId));
+            Console.WriteLine("PASS fixed yakuman, Windows reconnect and four second-table initializations");
         }
-        finally
-        {
-            await stop.CancelAsync();
-            foreach (OriginClientLite helper in helpers) helper.Dispose();
-        }
+        finally { foreach (var seat in helpers) seat.Dispose(); }
     }
 
     private static Task RunOriginClient(string executable, int port, params string[] args) =>
@@ -541,9 +530,9 @@ internal static partial class Program
         catch
         {
             if (!probe.HasExited) probe.Kill(true);
-            throw new Exception(string.Join(' ', args) + " timeout: " + await errors);
+            throw new Exception(args[0] + " timeout: " + await errors);
         }
-        Check(probe.ExitCode == 0, string.Join(' ', args) + ": " + await errors);
+        Check(probe.ExitCode == 0, args[0] + ": " + await errors);
         Console.Write(await output);
     }
 

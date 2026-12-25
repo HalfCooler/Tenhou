@@ -273,13 +273,16 @@ int main(int argc, char **argv) {
             throw std::runtime_error("Old public queues are retired; origin ranked JOIN is required");
         WSADATA data{};
         if (WSAStartup(MAKEWORD(2, 2), &data)) return 1;
-        socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         sockaddr_in address{};
         address.sin_family = AF_INET; address.sin_port = htons(static_cast<u_short>(std::stoi(argv[1])));
         InetPtonA(AF_INET, "127.0.0.1", &address.sin_addr);
-        if (connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address))) throw std::runtime_error("Cannot connect");
-        DWORD timeout = 15000;
-        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
+        auto open_socket = [&] {
+            socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address))) throw std::runtime_error("Cannot connect");
+            DWORD timeout = 15000;
+            setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&timeout), sizeof(timeout));
+        };
+        open_socket();
         auto send = [&](const std::vector<std::string> &messages) {
             for (const auto &message: messages) {
                 const auto bytes = message + '\0';
@@ -326,16 +329,22 @@ int main(int argc, char **argv) {
                             return player.name.rfind("人机", 0) == 0;
                         }) || s.game.players[0].known_hand.size() != 13 || s.origin_lobby->reservations())
                         throw std::runtime_error("Ranked handoff mismatch");
-                    std::cout << "PASS native ranked handoff " << type << " for " << argv[3] << '\n';
+                    std::cout << "PASS native ranked handoff " << type << '\n';
                     closesocket(socket); WSACleanup(); return 0;
                 }
                 if (s.phase == tenhou::LobbyPhase::MatchComplete) {
                     if (s.recovering) continue;
                     if (service_return) {
-                        send(session.SubmitLobby(s.lobby_revision, "return"));
+                        if (returning) throw std::runtime_error("Unexpected second result");
+                        // Match NetworkClient's END path: discard the old stream and log in afresh.
+                        (void) session.SubmitLobby(s.lobby_revision, "return");
+                        closesocket(socket);
+                        open_socket();
+                        framer = tenhou::NetworkFramer{};
                         returning = true;
                         requested = false;
-                        continue;
+                        send(session.Connected(login_id, 'M'));
+                        break;
                     }
                     send(session.SubmitLobby(s.lobby_revision, "return"));
                     std::cout << "PASS native origin ranked match " << join_type << ": " << actions << " actions\n";
@@ -349,9 +358,15 @@ int main(int argc, char **argv) {
                         if (join.empty()) throw std::runtime_error("Returned lobby could not queue again");
                         send(join);
                         requeued = true;
-                        std::cout << "PASS native completed-table return and second ranked reservation\n";
-                        closesocket(socket); WSACleanup(); return 0;
                     }
+                }
+                if (requeued && message.tag == "INIT") {
+                    if (!s.game.initialized || !s.ranked || s.match_type != 1 ||
+                        s.game.players[0].name != login_id || s.game.players[0].known_hand.size() != 13 ||
+                        !s.origin_lobby || s.origin_lobby->reservations())
+                        throw std::runtime_error("Second table handoff mismatch");
+                    std::cout << "PASS native fresh connection, second ranked GO and INIT\n";
+                    closesocket(socket); WSACleanup(); return 0;
                 }
                 if (s.phase != tenhou::LobbyPhase::Game || !s.actions.pending.empty() || s.actions.choices.empty()) continue;
                 const auto &choices = s.actions.choices;

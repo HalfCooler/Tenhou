@@ -392,10 +392,22 @@ public sealed class FifoScheduler
         BeginEvent();
         if (!players.TryGetValue(playerId, out PlayerState? player))
             return Finish("LEAVE", false, "UNKNOWN_PLAYER");
+        if (player.Seated && tables.TryGetValue(player.TableId, out TableState? table))
+            table.Departed.Add(playerId);
         player.Seated = false;
         player.TableId = "";
         player.InLobby = true;
         return Finish("LEAVE", true, "");
+    }
+
+    private void ClearBindings(TableState table)
+    {
+        foreach (string id in table.PlayerIds)
+        {
+            if (!players.TryGetValue(id, out PlayerState? player) || player.TableId != table.Id) continue;
+            player.Seated = false;
+            player.TableId = "";
+        }
     }
 
     public FifoEventResult ReleaseTable(string tableId)
@@ -403,15 +415,7 @@ public sealed class FifoScheduler
         BeginEvent();
         if (!tables.Remove(tableId, out TableState? table))
             return Finish("RELEASE", false, "UNKNOWN_TABLE");
-        if (!table.Fixture)
-        {
-            foreach (string playerId in table.PlayerIds)
-            {
-                if (!players.TryGetValue(playerId, out PlayerState? player)) continue;
-                player.Seated = false;
-                player.TableId = "";
-            }
-        }
+        if (!table.Fixture) ClearBindings(table);
         return Finish("RELEASE", true, "", schedule: true);
     }
 
@@ -425,12 +429,7 @@ public sealed class FifoScheduler
             TableState table = tables[id];
             tables.Remove(id);
             if (table.Fixture) continue;
-            foreach (string playerId in table.PlayerIds)
-            {
-                if (!players.TryGetValue(playerId, out PlayerState? player)) continue;
-                player.Seated = false;
-                player.TableId = "";
-            }
+            ClearBindings(table);
         }
         return Finish("RELEASE", ids.Length == count, ids.Length == count ? "" : "CAPACITY", schedule: true);
     }
@@ -552,6 +551,7 @@ public sealed class FifoScheduler
             }
             foreach (string playerId in table.PlayerIds)
             {
+                if (table.Departed.Contains(playerId)) continue;
                 if (!seated.Add(playerId))
                 {
                     error = "player seated twice " + playerId;
@@ -627,6 +627,11 @@ public sealed class FifoScheduler
                     error = "orphan reverse index " + player.Id;
                     return false;
                 }
+            }
+            if (player.Seated != seated.Contains(player.Id) || player.Seated != (player.TableId.Length > 0))
+            {
+                error = "orphan seat " + player.Id;
+                return false;
             }
             if (player.Seated && player.Tickets.Count != 0)
             {
@@ -945,6 +950,8 @@ public sealed class FifoScheduler
         public string Id { get; }
         public int Type { get; }
         public IReadOnlyList<string> PlayerIds { get; }
+        // Keep the original roster for table mapping while tracking early returns independently.
+        public HashSet<string> Departed { get; } = new(StringComparer.Ordinal);
         public bool Fixture { get; }
     }
 }

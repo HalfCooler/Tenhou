@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
 using Tenhou.Server.Application;
 using Tenhou.Server.Infrastructure;
 using Tenhou.Server.Protocol;
@@ -46,16 +47,28 @@ internal static class D03StoreChecks
     private static async Task BeforeCommitLeavesNoTable()
     {
         await using Fixture fixture = await Fixture.Start();
+        TaskCompletionSource attempted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.Platform.StoreFault = name =>
         {
-            if (name == "before_table_commit") throw new InvalidOperationException("injected before table commit");
+            if (name != "before_table_commit") return;
+            attempted.TrySetResult();
+            throw new InvalidOperationException("injected before table commit");
         };
         foreach (Program.Client client in fixture.Clients)
             await client.Send("<JOIN t=\"0,17\" />");
-        await Task.Delay(300);
+        await attempted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Clients[0].Send("<Z/>");
+        await fixture.Clients[0].Until("Z");
         Check(fixture.Store.ListTables().Count == 0, "Before-commit fault left a table row");
-        Check(fixture.Store.ListSeats(fixture.Store.ListTables().FirstOrDefault()?.TableId ?? "missing").Count == 0
-            || fixture.Store.ListTables().Count == 0, "Before-commit fault left seats");
+        using SqliteConnection db = new(new SqliteConnectionStringBuilder
+        {
+            DataSource = RuntimeStore.DatabasePath(fixture.Directory), Mode = SqliteOpenMode.ReadOnly, Pooling = false
+        }.ToString());
+        db.Open();
+        using SqliteCommand count = db.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM seats";
+        Check((long)count.ExecuteScalar()! == 0, "Before-commit fault left seats");
+        Check(fixture.Platform.TestOriginGoCount == 0, "GO escaped before commit");
         Pass("before commit leaves no table");
     }
 

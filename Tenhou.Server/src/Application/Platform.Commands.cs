@@ -46,9 +46,7 @@ public sealed partial class Platform
         if (tag == "BYE")
         {
             if (session.Table.Length == 0 || !tables[session.Table].Match.IsComplete) throw new ArgumentException("Match is not complete");
-            string id = session.Table; session.Table = "";
-            if (originFifos.TryGetValue(session.OriginLobby, out FifoScheduler? fifo)) fifo.LeaveSeat(session.Token);
-            if (sessions.Values.All(s => s.Table != id)) ReleaseOriginTable(id);
+            LeaveCompletedTable(session);
             Save();
             Lobby(session);
             return;
@@ -73,6 +71,10 @@ public sealed partial class Platform
             SendReadyAck(session, table, tag);
             return;
         }
+        // A higher-priority ron can end the hand before another seat's pass arrives.
+        // Only the empty origin pass is harmless. Keep validating actual actions.
+        if (current.Origin && tag == "N" && message.Attributes.Count == 0 &&
+            (table.Match.HandEnded || table.Match.IsComplete)) return;
         if (table.Paused) { Restore(table, session.Token, handshake: false); return; }
         if (table.Record.Stage != "play") throw new ArgumentException("Table not accepting actions");
         if (table.Presentation.GameTag == "VGO" && message.Get("table") != table.Record.Id) return;

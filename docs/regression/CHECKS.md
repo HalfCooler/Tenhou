@@ -49,13 +49,13 @@ dotnet .\build\Tenhou.Server.Tests\Tenhou.Server.Tests.dll --native-client .\bui
 dotnet .\build\Tenhou.Server\Tenhou.Server.dll --config .\.local-tests\server.json
 ```
 
-确认 Chrome、Node 和 Facts/Desktop4K/Tools/.tools/node_modules/playwright-core 可用。以下为旧脚本调用形式，B03 与 W01 应保留参数或同步更新调用。基线脚本依赖旧房间，不能原封不动充当新大厅测试。
+准备 Chrome、Node 和 Facts/Desktop4K/Tools/.tools/node_modules/playwright-core。在隔离数据目录签发四个本地 ID，按座位顺序用逗号拼接后放入环境变量 W01_LOGIN_IDS，不把 ID 写入仓库或报告。各次运行使用独立账号或新数据目录，第二桌 INIT 后关闭客户端会保留未完成的对局。先运行三麻、四麻正常确认返厅，再加 --reconnect-first 复测单席刷新。其余玩家在第一席再次发出 JOIN 后才确认终局。成功须看到第二桌 GO 和 INIT。
 
 ```powershell
-node .\Facts\Desktop4K\Tools\match-test.cjs http://127.0.0.1:5085 3 east
-node .\Facts\Desktop4K\Tools\match-test.cjs http://127.0.0.1:5085 3 south --calls
-node .\Facts\Desktop4K\Tools\match-test.cjs http://127.0.0.1:5085 4 east
-node .\Facts\Desktop4K\Tools\match-test.cjs http://127.0.0.1:5085 4 south --realtime
+node .\Facts\Desktop4K\Tools\lobby-test.cjs http://127.0.0.1:5085 3 east
+node .\Facts\Desktop4K\Tools\lobby-test.cjs http://127.0.0.1:5085 3 east --reconnect-first
+node .\Facts\Desktop4K\Tools\lobby-test.cjs http://127.0.0.1:5085 4 east
+node .\Facts\Desktop4K\Tools\lobby-test.cjs http://127.0.0.1:5085 4 east --reconnect-first
 ```
 
 --realtime 只改变速度。使用内部处理器、注入脚本或绕过界面的运行必须标为驱动测试。真实 UI 路径只能通过可见控件操作。混合局至少有一席真实 Windows 和一席真实 Desktop 4K，其余也由目标客户端参与。不得以协议桩、服务器机器人或修改原版脚本代替。检查网络请求只去本地，资源与游戏流各自成功。

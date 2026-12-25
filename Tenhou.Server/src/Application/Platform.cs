@@ -429,7 +429,11 @@ public sealed partial class Platform
         if (peer.Token.Length == 0 || !presence.TryGetValue(peer.Token, out Presence? current) || current.Peer != peer) return;
         current.Peer = null; current.Queued = false;
         Session session = sessions[peer.Token];
-        if (session.Table.Length > 0 && tables.TryGetValue(session.Table, out Table? table) && !table.Match.IsComplete) Pause(table);
+        if (session.Table.Length > 0 && tables.TryGetValue(session.Table, out Table? table))
+        {
+            if (!table.Match.IsComplete) Pause(table);
+            else if (current.Origin) LeaveCompletedTable(session);
+        }
         if (current.Origin) DisconnectOriginFifo(session, current.Generation);
         Save();
     }
@@ -591,7 +595,8 @@ public sealed partial class Platform
                 sessions.Add(token, new Session { Token = token, Account = name, Gender = gender });
                 presence.Add(token, new Presence());
             }
-            else if (presence[token].Peer is not null && !OriginTableLive(sessions[token], out _))
+            else if (presence[token].Peer is not null &&
+                     (!tables.TryGetValue(sessions[token].Table, out Table? attached) || attached.Match.IsComplete))
                 throw new ArgumentException("该账号已在其他窗口登录");
             sessions[token].Gender = gender;
         }
@@ -623,10 +628,7 @@ public sealed partial class Platform
         {
             if (!tables.TryGetValue(session.Table, out Table? table) || !table.Match.IsComplete)
                 throw new ArgumentException("Match is still attached");
-            string id = session.Table;
-            session.Table = "";
-            if (originFifos.TryGetValue(session.OriginLobby, out FifoScheduler? fifo)) fifo.LeaveSeat(session.Token);
-            if (sessions.Values.All(item => item.Table != id)) ReleaseOriginTable(id);
+            LeaveCompletedTable(session);
         }
         AdmitOriginFifo(session);
         EnsureOriginFifo(session.OriginLobby).SetInLobby(session.Token, session.Table.Length == 0);

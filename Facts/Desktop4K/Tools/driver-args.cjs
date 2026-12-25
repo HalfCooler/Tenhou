@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 function parseMatchArgs(argv, { allowRoom = false, entry = 'legacy-friend-room' } = {}) {
   const flags = argv.filter((arg) => arg.startsWith('--'));
   const positional = argv.filter((arg) => !arg.startsWith('--'));
-  const unknown = flags.filter((flag) => !['--calls', '--realtime'].includes(flag));
+  const unknown = flags.filter((flag) => !['--calls', '--realtime', '--reconnect-first'].includes(flag));
   if (!allowRoom && unknown.length) {
     throw new Error('unknown flags: ' + unknown.join(' '));
   }
@@ -24,6 +24,7 @@ function parseMatchArgs(argv, { allowRoom = false, entry = 'legacy-friend-room' 
     count,
     length,
     calls: flags.includes('--calls'),
+    reconnectFirst: flags.includes('--reconnect-first'),
     speed: flags.includes('--realtime') ? 1 : 12,
     realtime: flags.includes('--realtime'),
     entry,

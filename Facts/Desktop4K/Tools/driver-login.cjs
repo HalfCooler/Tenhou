@@ -76,7 +76,7 @@ async function openRankedTab(page, count) {
   }
 }
 
-async function reserveOriginLobbies(players, { count, length, loginIds }) {
+async function reserveOriginLobbies(players, { count, length, loginIds }, returning = false, onJoined) {
   const type = originJoinType(count, length);
   if (!Array.isArray(loginIds) || loginIds.length < players.length) {
     throw missingRealEntry(
@@ -85,7 +85,7 @@ async function reserveOriginLobbies(players, { count, length, loginIds }) {
     );
   }
   for (const [index, player] of players.entries()) {
-    await loginLocalId(player, loginIds[index], { count, length });
+    if (!returning) await loginLocalId(player, loginIds[index], { count, length });
     const helloDeadline = Date.now() + 15000;
     while (Date.now() < helloDeadline && !player.received.some((frame) => frame.tag === 'HELO')) {
       if (player.errors.length) throw new Error(player.errors.join(' | '));
@@ -95,7 +95,7 @@ async function reserveOriginLobbies(players, { count, length, loginIds }) {
     if (!helloOut || helloOut.name !== loginIds[index]) {
       throw missingRealEntry(
         '1141 HELO did not keep the local login id',
-        'player ' + player.index + ' sent ' + JSON.stringify(helloOut || null),
+        'player ' + player.index,
       );
     }
     const helloIn = player.received.find((frame) => frame.tag === 'HELO');
@@ -105,9 +105,7 @@ async function reserveOriginLobbies(players, { count, length, loginIds }) {
         'player ' + player.index,
       );
     }
-  }
 
-  for (const player of players) {
     const overlay = await friendRoomOverlayVisible(player.page);
     const signals = observedBridgeSignals(player);
     if (overlay) signals.unshift('friend-room overlay #lan-room/#create/#ready');
@@ -134,12 +132,13 @@ async function reserveOriginLobbies(players, { count, length, loginIds }) {
       await player.page.waitForTimeout(100);
     }
     const sentJoin = player.sent.find((frame) => frame.tag === 'JOIN');
-    if (!sentJoin || !sentJoin.t) {
+    if (!sentJoin || sentJoin.t !== '0,' + type) {
       throw missingRealEntry(
         'origin JOIN.t was not sent',
         'player ' + player.index + ' ' + JSON.stringify(sentJoin || null),
       );
     }
+    if (onJoined) await onJoined(player);
   }
 
   const deadline = Date.now() + 20000;
@@ -171,7 +170,7 @@ async function reserveOriginLobbies(players, { count, length, loginIds }) {
     if (players.every((player) => player.sawGo)) {
       for (const player of players) {
         const go = player.received.find((frame) => frame.tag === 'GO');
-        if (!go || (go.lobby != null && String(go.lobby) !== '0')) {
+        if (!go || Number(go.type) !== type || String(go.lobby) !== '0') {
           throw missingRealEntry('GO arrived without L0000 lobby', 'player ' + player.index);
         }
         if ([101, 102, 103, 104].includes(Number(go.type))) {

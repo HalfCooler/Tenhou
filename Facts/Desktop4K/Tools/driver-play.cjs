@@ -17,6 +17,7 @@ async function playUntilFinished(players, options) {
       await Promise.all(pages.map((page, index) => page.screenshot({ path: screenshotPath(count, length, 'seat' + index) })));
       if (restoreReload) await pages[1].reload();
     }
+    if (players.every((player) => player.ended)) return { shot, stats, errors, timedOut: false };
     const bye = stats.BYE || 0;
     if (bye === players.length || errors.length || Date.now() - last > 45000) {
       return { shot, stats, errors, timedOut: Date.now() - last > 45000 && bye !== players.length };

@@ -50,10 +50,8 @@ public sealed partial class Platform
         }
         if (table.Match.IsComplete)
         {
-            string id = session.Table;
-            session.Table = "";
+            LeaveCompletedTable(session);
             table = null;
-            if (sessions.Values.All(item => item.Table != id)) ReleaseOriginTable(id);
             return false;
         }
         return true;

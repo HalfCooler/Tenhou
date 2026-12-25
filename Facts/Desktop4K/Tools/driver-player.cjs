@@ -160,7 +160,10 @@ async function installMatchDriverHooks(page, { speed, calls }) {
             }
           };
           if (click('c6')) return;
-          if (document.querySelector('button[name=c8]:enabled')?.offsetWidth) return;
+          if (document.querySelector('button[name=c8]:enabled')?.offsetWidth) {
+            window.__originMatch = false;
+            return;
+          }
           if (
             click('c22-0') ||
             click('c22-1') ||

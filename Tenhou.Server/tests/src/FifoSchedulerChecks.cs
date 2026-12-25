@@ -43,6 +43,7 @@ public static class FifoSchedulerChecks
             RunCase("F12", filter, F12);
             RunCase("F15", filter, F15);
             RunCase("F16", filter, F16);
+            RunCase("RETURN", filter, ReturnAcrossTables);
         }
         catch (Exception error)
         {
@@ -547,6 +548,29 @@ public static class FifoSchedulerChecks
         ExpectQueue(s, Z, "AB", "F15 Z still short");
         ExpectQueue(s, SpecialFourEast, "GH", "F15 special still short");
         Check(s.QueuePlayers(Z).All(id => id != "C"), "F15 C not on Z");
+    }
+
+    private static void ReturnAcrossTables()
+    {
+        foreach (bool releaseByCount in new[] { false, true })
+        {
+            FifoScheduler fifo = new(2);
+            fifo.RegisterType(new FifoTypeSpec(X, 3, 0));
+            foreach (char id in "ABCDE") fifo.Admit(id.ToString(), 1);
+            foreach (char id in "ABC") fifo.Join(id.ToString(), X, 1);
+            string first = fifo.SeatedTable("A");
+            Check(first.Length > 0, "missing first table");
+            fifo.LeaveSeat("A");
+            bool left = fifo.CheckInvariants(out string leaveError);
+            foreach (char id in "ADE") fifo.Join(id.ToString(), X, 1);
+            string next = fifo.SeatedTable("A");
+            Check(next.Length > 0 && next != first, "second table not opened");
+            if (releaseByCount) fifo.ReleaseAny(1);
+            else fifo.ReleaseTable(first);
+            Check(fifo.SeatedTable("A") == next, "old table release erased new seat");
+            Check(left, leaveError);
+            Check(fifo.CheckInvariants(out string error), error);
+        }
     }
 
     private static void F16()

@@ -1,7 +1,7 @@
 'use strict';
 
 // New lobby driver. CLI:
-//   node lobby-test.cjs [base] [size] [length] [--calls] [--realtime]
+//   node lobby-test.cjs [base] [size] [length] [--calls] [--realtime] [--reconnect-first]
 // Room numbers and ready clicks are not parameters. Missing origin L0000 entry fails;
 // this script never falls back to friend-room create/join/ready.
 
@@ -37,7 +37,7 @@ const loginIds = String(process.env.W01_LOGIN_IDS || '')
     }
     await reserveOriginLobbies(players, { ...options, loginIds });
     const play = await playUntilFinished(players, { ...options, restoreReload: false });
-    await verifyOriginMatch(players, play, options);
+    await verifyOriginMatch(players, play, { ...options, loginIds });
     console.log('PASS Desktop 4K origin lobby', options.count, options.length);
   } finally {
     await releaseAll(browser, players);

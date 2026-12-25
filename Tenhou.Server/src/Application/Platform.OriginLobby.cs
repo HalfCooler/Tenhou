@@ -160,7 +160,7 @@ public sealed partial class Platform
         else
         {
             code = ReservationRejection(session, type, originClock.GetUtcNow());
-            if (code.Length == 0) JoinOriginFifo(session, type);
+            if (code.Length == 0) code = JoinOriginFifo(session, type);
         }
         SendReservations(session, rid, code);
         if (code.Length > 0) SendJoinRejection(session, code);
@@ -387,7 +387,7 @@ public sealed partial class Platform
         MatchmakeOrigin();
     }
 
-    private void JoinOriginFifo(Session session, int type)
+    private string JoinOriginFifo(Session session, int type)
     {
         Presence current = presence[session.Token];
         FifoScheduler fifo = EnsureOriginFifo(session.OriginLobby);
@@ -395,10 +395,9 @@ public sealed partial class Platform
         fifo.SetTypeEligible(session.Token, type, true);
         FreezeOriginCapacity();
         FifoEventResult joined = fifo.Join(session.Token, type, current.Generation);
-        if (!joined.Accepted && !joined.Duplicate)
-            throw new InvalidOperationException("Origin FIFO join rejected " + joined.Code + " lobby=" + session.OriginLobby + " type=" + type);
         MapOriginFifoTables();
         SyncOriginReservations(session);
+        return joined.Accepted || joined.Duplicate ? "" : joined.Code;
     }
 
     private void FreezeOriginCapacity()
@@ -548,6 +547,15 @@ public sealed partial class Platform
             FlushOriginGo();
         }
         finally { originRecovering = false; }
+    }
+
+    private void LeaveCompletedTable(Session session)
+    {
+        string id = session.Table;
+        session.Table = "";
+        if (originFifos.TryGetValue(session.OriginLobby, out FifoScheduler? fifo))
+            fifo.LeaveSeat(session.Token);
+        if (sessions.Values.All(other => other.Table != id)) ReleaseOriginTable(id);
     }
 
     internal void ReleaseOriginTable(string tableId)

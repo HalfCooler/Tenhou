@@ -113,12 +113,34 @@ internal static class A03RecoveryChecks
         foreach (OriginClient seat in seats) await seat.Until("PROF");
         Check(host.Store.ListTables().Any(t => t.Settled), "Completed table was not settled");
         int settled = host.Store.ListTables().Count(t => t.Settled);
-        foreach (OriginClient seat in seats) seat.Dispose();
-        using OriginClient done = await OriginClient.Login(host.Port, ids[0], liveGpid);
-        Check(done.Seen.Any(m => m.Tag == "HELO"), "Completed table gpid did not return to lobby");
-        Check(done.Seen.All(m => m.Tag != "GO"), "Completed table was restored as live");
-        Check(host.Store.ListTables().Count(t => t.Settled) == settled, "Post-settlement restore wrote settlement again");
-        Pass("completed table gpid returns to lobby");
+        // A pass already in flight can arrive after the winning response.
+        await seats[2].Send("<N/>");
+        await seats[2].Send("<Z/>");
+        await seats[2].Until("Z");
+        seats[0].Dispose();
+        try
+        {
+            using OriginClient done = await OriginClient.Login(host.Port, ids[0], liveGpid);
+            Check(done.Seen.Any(m => m.Tag == "HELO"), "Completed table gpid did not return to lobby");
+            Check(done.Seen.All(m => m.Tag != "GO"), "Completed table was restored as live");
+            Check(host.Store.ListTables().Count(t => t.Settled) == settled, "Post-settlement restore wrote settlement again");
+            await done.Send(Wire.Encode("JOIN", ("t", "0,1"), ("rid", 95)));
+            WireMessage receipt;
+            do { receipt = await done.Until("RESERVATIONS"); } while (receipt.Get("rid") != "95");
+            Check(receipt.Get("types") == "1" && receipt.Get("code") == "", "First returner could not requeue");
+            foreach (OriginClient seat in seats.Skip(1))
+            {
+                await seat.Send("<BYE />");
+                await seat.Until("CHAT");
+                await seat.JoinRanked(1);
+            }
+            string previous = seats[0].Seen.Last(m => m.Tag == "GO").Get("table");
+            WireMessage[] second = await Task.WhenAll(seats.Skip(1).Prepend(done).Select(s => s.Until("GO")));
+            Check(second.All(m => m.Get("table") != previous && m.Get("table") == second[0].Get("table")),
+                "Returned players did not enter a common new table");
+            Pass("completed table gpid returns to lobby and requeues before remaining seats leave");
+        }
+        finally { foreach (OriginClient seat in seats) seat.Dispose(); }
     }
 
     private static async Task RestoreWindowsAndContinue()
@@ -440,7 +462,7 @@ internal static class A03RecoveryChecks
         return BuildWall(4, [dealer, seat1, seat2, waiter], live);
     }
 
-    private static int[] YakumanRonWall()
+    internal static int[] YakumanRonWall()
     {
         int[] dealer = Junk([Tile(0, 0), Tile(0, 1), Tile(8, 0), Tile(9, 0), Tile(17, 0), Tile(18, 0), Tile(26, 0), Tile(27, 0), Tile(28, 0), Tile(29, 0), Tile(30, 0), Tile(31, 0), Tile(32, 0), Tile(33, 0)], 13);
         int[] seat1 = [Tile(0, 0), Tile(8, 0), Tile(9, 0), Tile(17, 0), Tile(18, 0), Tile(26, 0), Tile(27, 0), Tile(28, 0), Tile(29, 0), Tile(30, 0), Tile(31, 0), Tile(32, 0), Tile(33, 0)];

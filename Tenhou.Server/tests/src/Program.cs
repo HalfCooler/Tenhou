@@ -337,8 +337,24 @@ internal static partial class Program
             else if (args[i] == "--native-client") nativeClient = args[i + 1];
             else throw new ArgumentException("Unknown test option");
         }
-        try { SqliteStoreChecks.Run(); FifoSchedulerChecks.Run([]); await D03StoreChecks.Run(); await A01AuthChecks.Run(); await A03RecoveryChecks.Run(); VariantChecks.Scoring(); VariantChecks.Games(); Rules(oracle);             await Integration(nativeClient);
-            await OriginLobbyChecks(nativeClient); await OriginFifoChecks(); await Multiplayer(); await Lifecycle(); Console.WriteLine("All checks passed."); return 0; }
+        try
+        {
+            SqliteStoreChecks.Run();
+            if (FifoSchedulerChecks.Run([]) != 0) return 1;
+            await D03StoreChecks.Run();
+            await A01AuthChecks.Run();
+            await A03RecoveryChecks.Run();
+            VariantChecks.Scoring();
+            VariantChecks.Games();
+            Rules(oracle);
+            await Integration(nativeClient);
+            await OriginLobbyChecks(nativeClient);
+            await OriginFifoChecks();
+            await Multiplayer();
+            await Lifecycle();
+            Console.WriteLine("All checks passed.");
+            return 0;
+        }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
     }
 }
